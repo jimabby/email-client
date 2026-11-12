@@ -37,7 +37,7 @@ test('a locked key cannot read or send, and says why', async () => {
 
   assert.equal(pgp.readiness({ from: 'me@example.com', to: 'me@example.com' }).locked, true);
   await assert.rejects(pgp.protect(me, { to: 'me@example.com', subject: 'x', text: 'y' }, { sign: true }), (err) => err.code === 'PGP_LOCKED');
-  await assert.rejects(pgp.exportIdentity('me@example.com', 'backup passphrase'), (err) => err.code === 'PGP_LOCKED');
+  await assert.rejects(pgp.exportIdentity('me@example.com', 'backup passphrase'), (err) => err.code === 'PGP_PASSPHRASE_REQUIRED');
   const listed = (await pgp.listKeys()).identities[0];
   assert.equal(listed.locked, true);
   assert.equal(listed.unlockedUntil, null);
@@ -82,3 +82,15 @@ test('any device may unlock or lock; only the master token changes the requireme
 });
 
 test.after(() => store.flush());
+
+test('a protected key is only backed up with its current passphrase, even while unlocked', async () => {
+  // Protected, and unlocked for this session by setting it.
+  await pgp.requirePassphrase('me@example.com', PASS, { hours: 1 });
+  assert.equal(pgp.isLocked('me@example.com'), false);
+  await assert.rejects(pgp.exportIdentity('me@example.com', 'attacker chosen'), (err) => err.code === 'PGP_PASSPHRASE_REQUIRED');
+  await assert.rejects(pgp.exportIdentity('me@example.com', 'attacker chosen', { currentPassphrase: 'wrong guess here' }), (err) => err.code === 'PGP_BAD_PASSPHRASE');
+  const armored = await pgp.exportIdentity('me@example.com', 'new backup pass', { currentPassphrase: PASS });
+  const backup = await openpgp.readPrivateKey({ armoredKey: armored });
+  assert.equal(backup.isDecrypted(), false);
+  await openpgp.decryptKey({ privateKey: backup, passphrase: 'new backup pass' });
+});

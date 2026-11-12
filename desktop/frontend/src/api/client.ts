@@ -73,10 +73,15 @@ export function withToken(url: string): string {
   return `${url}${separator}access_token=${encodeURIComponent(token)}`
 }
 
+// Without a timeout a provider that never answers left a spinner up forever.
+// Ordinary calls get a minute; the ones that walk a mailbox or wait on an AI
+// provider pass SLOW, and uploads of unknown size opt out entirely.
 const api = axios.create({
   baseURL: '/api',
   withCredentials: true,
+  timeout: 60_000,
 })
+const SLOW = { timeout: 180_000 }
 
 api.interceptors.request.use(config => {
   const token = apiToken()
@@ -115,7 +120,7 @@ export const accountsApi = {
     smtpPort?: number
     smtpSecure?: boolean
     allowInsecureTLS?: boolean
-  }) => api.post<{ account: Account }>('/auth/accounts/imap', data).then(r => r.data),
+  }) => api.post<{ account: Account }>('/auth/accounts/imap', data, SLOW).then(r => r.data),
 
   remove: (id: string) => api.delete(`/auth/accounts/${id}`).then(r => r.data),
 
@@ -144,7 +149,7 @@ export const emailsApi = {
     api.get<UnreadCounts>('/emails/unread-counts', { params: { folders: folders.join(',') } }).then(r => r.data),
 
   search: (accountId: string, query: string, folder?: string, limit = 50) =>
-    api.get<EmailSummary[]>(`/emails/${accountId}/search`, { params: { q: query, folder, limit } }).then(r => r.data),
+    api.get<EmailSummary[]>(`/emails/${accountId}/search`, { params: { q: query, folder, limit }, ...SLOW }).then(r => r.data),
 
   searchAll: (query: string, folder?: string, limit = 50) =>
     api.get<EmailSummary[]>(`/emails/search-all`, { params: { q: query, folder, limit } }).then(r => r.data),
@@ -159,7 +164,7 @@ export const emailsApi = {
     api.get<EmailSummary[]>(`/emails/${accountId}/search-attachments`, { params: { q: query, type, folder, limit } }).then(r => r.data),
 
   searchAttachmentsAll: (query: string, type?: string, folder?: string, limit = 50) =>
-    api.get<EmailSummary[]>(`/emails/search-attachments-all`, { params: { q: query, type, folder, limit } }).then(r => r.data),
+    api.get<EmailSummary[]>(`/emails/search-attachments-all`, { params: { q: query, type, folder, limit }, ...SLOW }).then(r => r.data),
 
   getBody: (accountId: string, emailId: string, folder?: string) =>
     api.get<EmailBody>(`/emails/${accountId}/message/${encodeURIComponent(emailId)}`, {
@@ -180,6 +185,8 @@ export const emailsApi = {
       // server must serve from that rather than the provider's parts.
       params: { ...(opts.folder ? { folder: opts.folder } : {}), inline: 'true', ...(opts.pgp ? { pgp: '1' } : {}) },
       responseType: 'arraybuffer',
+      // Large attachments over a slow provider link.
+      ...SLOW,
     })
     return new Blob([res.data], { type: opts.type || String(res.headers['content-type'] || 'application/octet-stream') })
   },
@@ -200,6 +207,8 @@ export const emailsApi = {
     api.get<ArrayBuffer>(`/emails/${accountId}/message/${encodeURIComponent(emailId)}/attachment/${index}`, {
       params: { ...(folder ? { folder } : {}), ...(pgp ? { pgp: '1' } : {}) },
       responseType: 'arraybuffer',
+      // Large attachments over a slow provider link.
+      ...SLOW,
     }).then(r => r.data),
 
   /** One date-ordered list across every account. */
@@ -281,7 +290,7 @@ export const emailsApi = {
   previewRule: (rule: Partial<MailRule>, emails: EmailSummary[]) =>
     api.post<{ matched: string[]; messages: { id: string; subject: string; from: string; actions: { type: string; targetFolder?: string }[] }[] }>('/emails/rules/preview', { rule, emails }).then(r => r.data),
   runRules: (emails: EmailSummary[], force = false) =>
-    api.post<{ applied: { emailId: string; ruleId: string; action: string }[]; processed: number }>('/emails/rules/run', { emails, force }).then(r => r.data),
+    api.post<{ applied: { emailId: string; ruleId: string; action: string }[]; processed: number }>('/emails/rules/run', { emails, force }, SLOW).then(r => r.data),
 
   getTemplates: () => api.get<MailTemplate[]>('/emails/templates').then(r => r.data),
   saveTemplates: (templates: MailTemplate[]) => api.put<MailTemplate[]>('/emails/templates', { templates }).then(r => r.data),
@@ -323,7 +332,7 @@ export const emailsApi = {
     sendAt?: string
     canUndoUntil?: string | null
     followupId?: string | null
-  }>(`/emails/${accountId}/send`, data).then(r => r.data),
+  }>(`/emails/${accountId}/send`, data, SLOW).then(r => r.data),
 
   // ─── Follow-up reminders ─────────────────────────────────────────────────
   getFollowups: () => api.get<Followup[]>('/emails/followups').then(r => r.data),
@@ -334,11 +343,11 @@ export const emailsApi = {
   dismissFollowup: (id: string) => api.delete(`/emails/followups/${id}`).then(r => r.data),
 
   // ─── Muted conversations ─────────────────────────────────────────────────
-  getScreener: () => api.get<ScreenerState>('/emails/screener').then(r => r.data),
+  getScreener: () => api.get<ScreenerState>('/emails/screener', SLOW).then(r => r.data),
   configureScreener: (settings: { enabled?: boolean; folder?: string }) =>
     api.put<ScreenerState>('/emails/screener', settings).then(r => r.data),
   decideSender: (sender: string, decision: 'allow' | 'block') =>
-    api.post<{ success: boolean; moved: number; failed: number }>('/emails/screener/decide', { sender, decision }).then(r => r.data),
+    api.post<{ success: boolean; moved: number; failed: number }>('/emails/screener/decide', { sender, decision }, SLOW).then(r => r.data),
   forgetSender: (sender: string) =>
     api.delete<ScreenerState>('/emails/screener/senders', { data: { sender } }).then(r => r.data),
 
@@ -417,26 +426,30 @@ export const emailsApi = {
 
   bulkDelete: (accountId: string, emailIds: string[], folder?: string) =>
     api.post<{ succeeded: number; failed: number; errors: string[] }>(`/emails/${accountId}/bulk/delete`, { emailIds }, {
+      ...SLOW,
       params: folder ? { folder } : {}
     }).then(r => r.data),
 
   bulkMarkRead: (accountId: string, emailIds: string[], folder?: string) =>
     api.post<{ succeeded: number; failed: number; errors: string[] }>(`/emails/${accountId}/bulk/read`, { emailIds }, {
+      ...SLOW,
       params: folder ? { folder } : {}
     }).then(r => r.data),
 
   bulkMarkUnread: (accountId: string, emailIds: string[], folder?: string) =>
     api.post<{ succeeded: number; failed: number; errors: string[] }>(`/emails/${accountId}/bulk/unread`, { emailIds }, {
+      ...SLOW,
       params: folder ? { folder } : {}
     }).then(r => r.data),
 
   bulkMove: (accountId: string, emailIds: string[], targetFolder: string, sourceFolder?: string) =>
     api.post<{ succeeded: number; failed: number; errors: string[] }>(`/emails/${accountId}/bulk/move`, { emailIds, folder: targetFolder }, {
+      ...SLOW,
       params: sourceFolder ? { folder: sourceFolder } : {}
     }).then(r => r.data),
 
   categorize: (emails: { id: string; from: string; subject: string; snippet?: string }[]) =>
-    api.post<{ categories: Record<string, string> }>('/emails/categorize', { emails }).then(r => r.data),
+    api.post<{ categories: Record<string, string> }>('/emails/categorize', { emails }, SLOW).then(r => r.data),
 
   /** "Always put this sender (or their whole domain) in <category>." */
   setCategoryOverride: (from: string, scope: 'sender' | 'domain', category: string) =>
@@ -507,17 +520,17 @@ export const aiApi = {
     api.delete('/ai/settings').then(r => r.data),
 
   rankPriority: (emails: { id: string; from: string; subject: string; snippet?: string; date?: string }[]) =>
-    api.post<{ scores: Record<string, { score: number; label: string; reason: string }> }>('/ai/priority', { emails }).then(r => r.data),
+    api.post<{ scores: Record<string, { score: number; label: string; reason: string }> }>('/ai/priority', { emails }, SLOW).then(r => r.data),
 
   summarizeThread: (params: { subject: string; messages: { from: string; date: string; body: string }[] }) =>
-    api.post<{ summary: string; keyPoints: string[]; actionItems: string[] }>('/ai/thread-summary', params).then(r => r.data),
+    api.post<{ summary: string; keyPoints: string[]; actionItems: string[] }>('/ai/thread-summary', params, SLOW).then(r => r.data),
 
   smartReplies: (params: { from: string; subject: string; body: string }) =>
-    api.post<{ replies: string[] }>('/ai/smart-replies', params).then(r => r.data),
+    api.post<{ replies: string[] }>('/ai/smart-replies', params, SLOW).then(r => r.data),
   extractActions: (params: { subject: string; body: string }) =>
-    api.post<{ actions: { title: string; kind: 'task' | 'calendar'; date?: string; details?: string }[] }>('/ai/extract-actions', params).then(r => r.data),
+    api.post<{ actions: { title: string; kind: 'task' | 'calendar'; date?: string; details?: string }[] }>('/ai/extract-actions', params, SLOW).then(r => r.data),
   summarizeAttachment: (params: { filename: string; contentType: string; content?: string | null; text?: string }) =>
-    api.post<{ summary: string }>('/ai/summarize-attachment', params).then(r => r.data),
+    api.post<{ summary: string }>('/ai/summarize-attachment', params, SLOW).then(r => r.data),
 }
 
 // ─── Streaming helpers ────────────────────────────────────────────────────────
@@ -646,7 +659,13 @@ export function streamAiSuggestion(
 
 export interface SyncStatus { accountId: string; email: string; syncing?: boolean; scanned?: number; lastSuccessAt?: string; error?: string; incomplete?: boolean; indexedMessages: number; indexScope: string }
 export type DeviceScope = 'full' | 'mail' | 'read'
-export interface AccessDevice { id: string; name: string; createdAt: string; revokedAt?: string; scope?: DeviceScope }
+export interface AccessDevice {
+  id: string; name: string; createdAt: string; revokedAt?: string; scope?: DeviceScope
+  /** When this token last reached the API, and from where. */
+  lastUsedAt?: string; lastIp?: string | null; lastUserAgent?: string | null
+  /** Unused for 90 days: probably a replaced or lost device. */
+  stale?: boolean
+}
 export const recoveryApi = {
   coverage: () => api.get('/emails/search-coverage').then(r => r.data),
   backfill: (data: { accountId: string; folder: string; since?: string; until?: string }) => api.post('/emails/search-backfill', data),
@@ -659,13 +678,13 @@ export const recoveryApi = {
 
 // ─── Newsletter digest ──────────────────────────────────────────────────────
 export const digestApi = {
-  get: () => api.get<DigestState>('/emails/digest').then(r => r.data),
+  get: () => api.get<DigestState>('/emails/digest', SLOW).then(r => r.data),
   configure: (settings: Partial<DigestState['settings']>) => api.put<DigestState['settings']>('/emails/digest', settings).then(r => r.data),
   /** digest: always digest this sender. keep: never. remove: let auto-detect decide. */
   setSender: (sender: string, decision: 'digest' | 'keep' | 'remove') =>
     api.post<DigestState['settings']>('/emails/digest/senders', { sender, decision }).then(r => r.data),
-  release: (sender: string) => api.post<{ sender: string; moved: number; failures: string[] }>('/emails/digest/release', { sender }).then(r => r.data),
-  readAll: () => api.post<{ marked: number }>('/emails/digest/read-all').then(r => r.data),
+  release: (sender: string) => api.post<{ sender: string; moved: number; failures: string[] }>('/emails/digest/release', { sender }, SLOW).then(r => r.data),
+  readAll: () => api.post<{ marked: number }>('/emails/digest/read-all', {}, SLOW).then(r => r.data),
 }
 
 // ─── OpenPGP ────────────────────────────────────────────────────────────────
@@ -674,9 +693,12 @@ export const pgpApi = {
   generate: (email: string, name?: string) => api.post<PgpKeyInfo>('/pgp/identities', { email, name }).then(r => r.data),
   importIdentity: (email: string, armoredKey: string, passphrase?: string) =>
     api.post<PgpKeyInfo>('/pgp/identities', { email, armoredKey, passphrase }).then(r => r.data),
-  exportIdentity: (email: string, passphrase: string) =>
-    api.post<{ armoredKey: string }>(`/pgp/identities/${encodeURIComponent(email)}/export`, { passphrase }).then(r => r.data.armoredKey),
+  exportIdentity: (email: string, passphrase: string, currentPassphrase?: string) =>
+    api.post<{ armoredKey: string }>(`/pgp/identities/${encodeURIComponent(email)}/export`, { passphrase, currentPassphrase }).then(r => r.data.armoredKey),
   removeIdentity: (email: string) => api.delete(`/pgp/identities/${encodeURIComponent(email)}`),
+  /** Ask recipients' domains for their keys (Web Key Directory). */
+  lookupKeys: (emails: string[]) =>
+    api.post<{ found: { email: string; fingerprint: string }[]; notFound: string[]; skipped: string[] }>('/pgp/contacts/lookup', { emails }, { timeout: 120_000 }).then(r => r.data),
   importContact: (armoredKey: string) => api.post<{ imported: { email: string; fingerprint: string }[] }>('/pgp/contacts', { armoredKey }).then(r => r.data.imported),
   importFromAttachment: (accountId: string, emailId: string, index: number, folder?: string, pgp?: boolean) =>
     api.post<{ imported: { email: string; fingerprint: string }[] }>('/pgp/contacts/from-attachment', { accountId, emailId, index, folder, pgp }).then(r => r.data.imported),

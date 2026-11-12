@@ -46,7 +46,22 @@ export function RecoverySettings() {
         ? t('Read only: read and search mail and use summaries. Cannot send, move, or delete anything.')
         : t('Full access: everything except managing device tokens. Choose this only for a device you fully trust.')}</p>
       {token && <div><p>{t('Copy this token now. It is shown only once.')}</p><textarea aria-label="New device token" readOnly value={token} className="field w-full" /><button onClick={() => setToken('')}>{t('Done')}</button></div>}
-      {devices.map(device => <div key={device.id} className="flex gap-3"><span>{device.name} - {t(device.scope === 'read' ? 'Read only' : device.scope === 'mail' ? 'Mail only' : 'Full access')} - {device.revokedAt ? t('Revoked') : t('Active')}</span>{!device.revokedAt && <button className="text-danger" onClick={async () => { try { await recoveryApi.revokeDevice(device.id); await refresh() } catch (e) { setError(String(e)) } }}>{t('Revoke')}</button>}</div>)}
+      {devices.map(device => (
+        <div key={device.id} className="flex gap-3 items-start">
+          <div className="min-w-0">
+            <div>{device.name} - {t(device.scope === 'read' ? 'Read only' : device.scope === 'mail' ? 'Mail only' : 'Full access')} - {device.revokedAt ? t('Revoked') : t('Active')}</div>
+            {!device.revokedAt && (
+              <div className="text-[11px] text-ink-3 break-words" title={device.lastUserAgent || undefined}>
+                {device.lastUsedAt
+                  ? t('Last used {time} from {ip}', { time: new Date(device.lastUsedAt).toLocaleString(), ip: device.lastIp || t('an unknown address') })
+                  : t('Never used')}
+                {device.stale && <span className="text-danger ml-1.5">{t('Not used for 90 days. Revoke it if the device is gone.')}</span>}
+              </div>
+            )}
+          </div>
+          {!device.revokedAt && <button className="text-danger" onClick={async () => { try { await recoveryApi.revokeDevice(device.id); await refresh() } catch (e) { setError(String(e)) } }}>{t('Revoke')}</button>}
+        </div>
+      ))}
     </>}
   </section>
 }

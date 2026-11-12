@@ -102,6 +102,7 @@ export function ComposeModal() {
   const [pgpSign, setPgpSign] = useState(false)
   const [pgpReady, setPgpReady] = useState<{ canSign: boolean; canEncrypt: boolean; missing: string[]; locked?: boolean } | null>(null)
   const [pgpCheck, setPgpCheck] = useState(0)
+  const [findingKeys, setFindingKeys] = useState(false)
   const [showSchedule, setShowSchedule] = useState(false)
   const [scheduledAt, setScheduledAt] = useState('')
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -330,6 +331,25 @@ export function ComposeModal() {
     }, 400)
     return () => window.clearTimeout(timer)
   }, [pgpFrom, to, cc, bcc, pgpCheck])
+
+  const findKeys = async () => {
+    const missing = pgpReady?.missing || []
+    if (!missing.length) return
+    setFindingKeys(true)
+    try {
+      const result = await pgpApi.lookupKeys(missing)
+      setPgpCheck(n => n + 1)
+      const parts = [
+        result.found.length ? t('Found keys for {emails}', { emails: result.found.map(f => f.email).join(', ') }) : '',
+        result.notFound.length ? t('No published key for {emails}', { emails: result.notFound.join(', ') }) : '',
+      ].filter(Boolean)
+      if (parts.length) showNotification(result.found.length ? 'success' : 'error', parts.join(' · '))
+    } catch (e) {
+      showNotification('error', e instanceof Error ? e.message : String(e))
+    } finally {
+      setFindingKeys(false)
+    }
+  }
 
   // A passphrase-protected key must be unlocked before Encrypt or Sign can
   // mean anything; ask at the moment the user turns one on.
@@ -914,6 +934,8 @@ export function ComposeModal() {
         pgpEncrypt={pgpEncrypt}
         pgpSign={pgpSign}
         onTogglePgp={togglePgp}
+        onFindKeys={findKeys}
+        findingKeys={findingKeys}
       />
       <div className="flex-1">
         <span className="text-[10px] text-ink-3 hidden sm:inline">{t('Ctrl+Enter to send')}</span>

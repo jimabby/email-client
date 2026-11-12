@@ -2,7 +2,7 @@ import { RecoverySettings } from '../components/RecoverySettings';
 import { DeviceKeySettings } from '../components/DeviceKeySettings';
 import { useEffect, useMemo, useState } from 'react';
 import {
-  View, Text, TextInput, TouchableOpacity, StyleSheet, ActivityIndicator, ScrollView, Switch,
+  View, Text, TextInput, TouchableOpacity, StyleSheet, ActivityIndicator, ScrollView, Switch, Alert,
 } from 'react-native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useAppStore } from '../store';
@@ -13,6 +13,7 @@ import type { Ui } from '../ui';
 import { registerForPush, unregisterPush } from '../push';
 import type { RootStackParamList } from '../navigation';
 import { useTr, useLanguageStore, LANGUAGE_NAMES, type LanguagePreference } from '../i18n';
+import { useAppLock, lockAvailable, GRACE_OPTIONS, type GraceSeconds } from '../appLock';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Settings'>;
 
@@ -35,6 +36,22 @@ export default function SettingsScreen({ navigation }: Props) {
   const tr = useTr();
   const languagePreference = useLanguageStore((s) => s.preference);
   const setLanguagePreference = useLanguageStore((s) => s.setPreference);
+  const lockEnabled = useAppLock((s) => s.enabled);
+  const lockGrace = useAppLock((s) => s.graceSeconds);
+  const [lockBusy, setLockBusy] = useState(false);
+  const toggleLock = async (enabled: boolean) => {
+    setLockBusy(true);
+    try {
+      if (enabled && !(await lockAvailable())) {
+        Alert.alert(tr('App lock'), tr('Set up Face ID, a fingerprint, or a screen lock passcode on this phone first.'));
+        return;
+      }
+      await useAppLock.getState().setEnabled(enabled, enabled ? tr('Turn on app lock') : tr('Turn off app lock'));
+    } finally {
+      setLockBusy(false);
+    }
+  };
+  const graceLabel = (seconds: GraceSeconds) => seconds === 0 ? tr('Immediately') : seconds === 60 ? tr('After 1 minute') : tr('After 5 minutes');
 
   const [url, setUrl] = useState(serverUrl);
   const [token, setToken] = useState(apiToken);
@@ -165,6 +182,43 @@ export default function SettingsScreen({ navigation }: Props) {
             />
           )}
       </View>
+
+      {/* ─── App lock ────────────────────────────────────────────────────── */}
+      <Text style={[styles.label, { marginTop: 28 }]}>{tr('App lock')}</Text>
+      <Text style={styles.help}>
+        {tr('Ask for Face ID, a fingerprint, or your phone passcode before showing mail. The app switcher shows a blank screen while it is locked.')}
+      </Text>
+      <View style={styles.switchRow}>
+        <Text style={styles.switchLabel}>{tr('Require unlock')}</Text>
+        {lockBusy
+          ? <ActivityIndicator color={t.accent} />
+          : (
+            <Switch
+              value={lockEnabled}
+              onValueChange={toggleLock}
+              trackColor={{ true: t.accent, false: t.bgInput }}
+              thumbColor={t.bgElevated}
+            />
+          )}
+      </View>
+      {lockEnabled && (
+        <View style={styles.segment}>
+          {GRACE_OPTIONS.map((seconds) => {
+            const active = lockGrace === seconds;
+            return (
+              <TouchableOpacity
+                key={seconds}
+                style={[styles.segmentItem, active && styles.segmentItemActive]}
+                onPress={() => useAppLock.getState().setGrace(seconds)}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+              >
+                <Text style={[styles.segmentText, active && styles.segmentTextActive]}>{graceLabel(seconds)}</Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+      )}
 
       {/* ─── Appearance ──────────────────────────────────────────────────── */}
       <Text style={[styles.label, { marginTop: 28 }]}>{tr('Appearance')}</Text>

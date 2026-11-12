@@ -57,10 +57,26 @@ function normalizeScope(scope) {
   return SCOPES.includes(scope) ? scope : 'full';
 }
 
+/**
+ * The path as the router will understand it. Express matches routes without
+ * regard to case and with an optional trailing slash, so `/api/AUTH/accounts/`
+ * reaches the same handler as `/api/auth/accounts`. The rules above are written
+ * against the canonical form; comparing them with the raw path let a scoped
+ * token past every one of them by changing a letter's case.
+ */
+function canonicalPath(path) {
+  let value = String(path || '/');
+  try { value = decodeURIComponent(value); } catch { /* keep the raw form */ }
+  value = value.toLowerCase().replace(/\/{2,}/g, '/');
+  if (value.length > 1) value = value.replace(/\/+$/, '');
+  return value || '/';
+}
+
 /** @returns null when allowed, else the reason it is not. */
-function denialFor(scope, method, path) {
+function denialFor(scope, method, rawPath) {
   const effective = normalizeScope(scope);
   const verb = String(method || 'GET').toUpperCase();
+  const path = canonicalPath(rawPath);
   if (effective === 'full') return null;
   if (matches(ADMIN_ONLY, verb, path)) return `This device's ${effective} access cannot change accounts, AI keys, encryption keys, backups, or whole-mailbox import and export. Use the master token.`;
   if (effective === 'read' && !['GET', 'HEAD', 'OPTIONS'].includes(verb) && !matches(READ_WRITES, verb, path)) {
@@ -77,4 +93,4 @@ function deviceScope(req, res, next) {
   return next();
 }
 
-module.exports = { deviceScope, denialFor, normalizeScope, SCOPES };
+module.exports = { deviceScope, denialFor, normalizeScope, canonicalPath, SCOPES };

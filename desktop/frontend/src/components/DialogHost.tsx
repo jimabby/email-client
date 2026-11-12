@@ -167,7 +167,7 @@ export function DialogHost() {
             </>
           ) : request.kind === 'choice' ? (
             <>
-              {request.body && <p className="text-[13px] text-ink-2 mt-2 leading-relaxed">{request.body}</p>}
+              {request.body && <p className="text-[13px] text-ink-2 mt-2 leading-relaxed whitespace-pre-line break-words">{request.body}</p>}
               <div role="radiogroup" aria-label={request.title} className="mt-2.5 grid grid-cols-2 gap-1.5">
                 {request.choices.map(choice => (
                   <button

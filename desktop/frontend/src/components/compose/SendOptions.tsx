@@ -9,7 +9,7 @@ export interface PgpReadiness { canSign: boolean; canEncrypt: boolean; missing: 
  */
 export function SendOptions({
   undoWindowSec, onUndoWindowSec, followUpDays, onFollowUpDays,
-  pgpReady, pgpEncrypt, pgpSign, onTogglePgp,
+  pgpReady, pgpEncrypt, pgpSign, onTogglePgp, onFindKeys, findingKeys = false,
 }: {
   undoWindowSec: number
   onUndoWindowSec: (seconds: number) => void
@@ -19,6 +19,9 @@ export function SendOptions({
   pgpEncrypt: boolean
   pgpSign: boolean
   onTogglePgp: (which: 'encrypt' | 'sign') => void
+  /** Look the missing recipients' keys up in their Web Key Directories. */
+  onFindKeys?: () => void
+  findingKeys?: boolean
 }) {
   const t = useT()
   return (
@@ -75,6 +78,18 @@ export function SendOptions({
           >
             {t('Sign')}
           </button>
+          {onFindKeys && pgpReady.missing.length > 0 && (
+            <button
+              type="button"
+              onClick={onFindKeys}
+              disabled={findingKeys}
+              data-action="find-keys"
+              title={t("Ask each recipient's mail domain for their public key. The domain learns that someone is looking.")}
+              className="field text-[12px] px-2.5 py-1.5 !rounded-xl text-info disabled:opacity-50"
+            >
+              {findingKeys ? t('Looking up keys…') : t('Find keys')}
+            </button>
+          )}
         </>
       )}
     </>

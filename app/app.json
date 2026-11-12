@@ -36,7 +36,13 @@
         }
       ],
       "expo-background-task",
-      "expo-sharing"
+      "expo-sharing",
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "Hermes uses Face ID to unlock your mail."
+        }
+      ]
     ]
   }
 }

@@ -12,6 +12,7 @@ node_modules
 **/email-cache.json
 **/categories.json
 **/search-index.json
+**/search-index/
 **/outbox.json
 **/*.unreadable-*
 **/*.tmp

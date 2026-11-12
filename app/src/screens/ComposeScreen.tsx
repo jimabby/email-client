@@ -123,6 +123,27 @@ export default function ComposeScreen({ navigation, route }: Props) {
   const [pgpEncrypt, setPgpEncrypt] = useState(false);
   const [pgpReady, setPgpReady] = useState<{ canSign: boolean; canEncrypt: boolean; missing: string[]; locked?: boolean } | null>(null);
   const [pgpCheck, setPgpCheck] = useState(0);
+  const [findingKeys, setFindingKeys] = useState(false);
+  const findKeys = async () => {
+    const missing = pgpReady?.missing || [];
+    if (!missing.length) return;
+    setFindingKeys(true);
+    try {
+      const result = await api.lookupKeys(missing);
+      // A key found by the backend is a public key this phone can use too.
+      if (deviceMode && result.found.length) setPublicKeys((await api.publicKeys()).keys);
+      setPgpCheck(n => n + 1);
+      const parts = [
+        result.found.length ? tr('Found keys for {emails}', { emails: result.found.map(f => f.email).join(', ') }) : '',
+        result.notFound.length ? tr('No published key for {emails}', { emails: result.notFound.join(', ') }) : '',
+      ].filter(Boolean);
+      if (parts.length) Alert.alert(tr('Find keys'), parts.join('\n\n'));
+    } catch (e) {
+      Alert.alert(tr('Error'), errorMessage(e));
+    } finally {
+      setFindingKeys(false);
+    }
+  };
   const [showUnlock, setShowUnlock] = useState(false);
   // With a key on this phone, the message is encrypted here and the backend
   // never sees it; otherwise the backend's key (if any) does the work.
@@ -468,6 +489,16 @@ export default function ComposeScreen({ navigation, route }: Props) {
               <Text style={pgpEncrypt ? styles.toolActive : [styles.toolText, !pgpReady.canEncrypt && { opacity: 0.4 }]}>
                 🔒 {tr('Encrypt')}
               </Text>
+            </TouchableOpacity>
+          )}
+          {pgpReady?.canSign && pgpReady.missing.length > 0 && (
+            <TouchableOpacity
+              style={styles.tool}
+              disabled={findingKeys}
+              onPress={findKeys}
+              accessibilityHint={tr("Ask each recipient's mail domain for their public key. The domain learns that someone is looking.")}
+            >
+              <Text style={styles.toolText}>{findingKeys ? tr('Looking up keys…') : tr('Find keys')}</Text>
             </TouchableOpacity>
           )}
           <TouchableOpacity style={styles.tool} onPress={() => setFollowUpOpen(true)}>

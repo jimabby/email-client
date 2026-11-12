@@ -44,6 +44,18 @@ export function sanitizeEmailHtml(html: string, allowRemoteImages: boolean): San
     });
   };
   clean(doc);
+  // The renderer's press handler is given a link's attributes but not its
+  // text, and the deceptive-link check needs both. Stamp each link with what
+  // the reader sees; this runs after attribute filtering, so a sender cannot
+  // supply the value.
+  const textOf = (node: any): string => node.type === 'text' ? node.data || '' : (node.children || []).map(textOf).join('');
+  const stamp = (parent: any) => {
+    for (const node of parent.children || []) {
+      if (node.name === 'a' && node.attribs?.href) node.attribs['data-link-text'] = textOf(node).trim().slice(0, 300);
+      stamp(node);
+    }
+  };
+  stamp(doc);
   return { html: serialize(doc), blocked };
 }
 

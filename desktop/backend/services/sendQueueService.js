@@ -230,6 +230,11 @@ function listOutbox() {
 function editQueuedSend(jobId, { to, subject, sendAt, text }) {
   const job = store.getSendQueueItem(jobId);
   if (!job || !job.email) throw new Error('Message is no longer editable');
+  // Both kinds of message: a job that is sending, or may already have been
+  // delivered ('uncertain'), must never quietly go back to 'pending' — that is
+  // a second copy in someone's inbox. Retry, with its explicit confirmation,
+  // is the only way to resend those.
+  if (!['pending', 'retrying', 'failed', 'cancelled'].includes(job.status) || processingIds.has(jobId)) throw new Error('Message cannot be edited during or after delivery');
   if (job.email.prebuilt) {
     // Its content is sealed; only when it goes can change.
     if (to !== undefined && to !== job.to) throw new Error('This message was encrypted on your device; its recipients and content cannot be edited here');
@@ -237,7 +242,6 @@ function editQueuedSend(jobId, { to, subject, sendAt, text }) {
     const at = normalizeSendAt(sendAt);
     return store.updateSendQueueItem(jobId, { sendAt: at, nextAttemptAt: at, status: 'pending', attempts: 0, error: null });
   }
-  if (!['pending', 'retrying', 'failed', 'cancelled'].includes(job.status) || processingIds.has(jobId)) throw new Error('Message cannot be edited during or after delivery');
   if (typeof to !== 'string' || !to.trim()) throw new Error('At least one recipient is required');
   if (sendAt && !asDate(sendAt)) throw new Error('Invalid send time');
   const at = normalizeSendAt(sendAt);

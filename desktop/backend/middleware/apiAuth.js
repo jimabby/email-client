@@ -35,6 +35,8 @@ function apiAuth(req, res, next) {
   const device = require('../services/deviceAccessService').authenticate(token);
   if (device) {
     req.auth = { admin: false, deviceId: device.id, scope: device.scope || 'full' };
+    // For the device list's "last used" column. Never fails the request.
+    try { require('../services/deviceAccessService').recordUse(device.id, { ip: req.ip, userAgent: req.get('user-agent') }); } catch { /* best effort */ }
     return next();
   }
 

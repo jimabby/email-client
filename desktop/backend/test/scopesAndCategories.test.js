@@ -119,6 +119,24 @@ test('scope policy: full keeps legacy access, mail loses admin routes, read is r
   assert.match(denialFor('read', 'GET', '/emails/export'), /master token/);
 });
 
+test('scope policy cannot be sidestepped by case, trailing slashes, doubled slashes, or encoding', () => {
+  // Express routes all of these to the same handlers as the canonical paths.
+  for (const path of ['/AUTH/accounts/abc', '/auth/Accounts/abc/', '/auth//accounts/abc', '/auth/%61ccounts/abc']) {
+    assert.match(denialFor('mail', 'DELETE', path), /master token/, path);
+  }
+  for (const path of ['/ai/Settings', '/ai/settings/', '/AI/SETTINGS//']) {
+    assert.match(denialFor('mail', 'POST', path), /master token/, path);
+  }
+  assert.match(denialFor('mail', 'POST', '/PGP/Identities/me@example.com/export'), /master token/);
+  assert.match(denialFor('mail', 'POST', '/emails/acc1/IMPORT/'), /master token/);
+  assert.match(denialFor('read', 'GET', '/emails/EXPORT'), /master token/);
+  assert.match(denialFor('read', 'GET', '/emails/export/'), /master token/);
+  assert.match(denialFor('read', 'GET', '/auth/Gmail'), /master token/);
+  // Ordinary use is unaffected.
+  assert.equal(denialFor('read', 'GET', '/emails/acc1/message/m1/'), null);
+  assert.equal(denialFor('mail', 'POST', '/emails/acc1/send/'), null);
+});
+
 test('scoped device tokens are enforced end to end and reported by /auth-check', async () => {
   const apiAuth = require('../middleware/apiAuth');
   const { deviceScope, normalizeScope } = require('../middleware/deviceScope');
@@ -139,6 +157,9 @@ test('scoped device tokens are enforced end to end and reported by /auth-check',
       assert.equal((await fetch(base + '/api/auth/accounts', { headers: auth(reader.token) })).status, 200);
       assert.equal((await fetch(base + '/api/auth/accounts/imap', { method: 'POST', headers: auth(mailer.token), body: '{}' })).status, 403);
       assert.equal((await fetch(base + '/api/auth/accounts/whatever', { method: 'PATCH', headers: auth(reader.token), body: '{}' })).status, 403);
+      // Case and trailing-slash variants reach the same router; they must be refused too.
+      assert.equal((await fetch(base + '/api/AUTH/Accounts/imap', { method: 'POST', headers: auth(mailer.token), body: '{}' })).status, 403);
+      assert.equal((await fetch(base + '/api/auth/accounts/whatever/', { method: 'DELETE', headers: auth(mailer.token) })).status, 403);
       assert.equal(access.list().find(d => d.id === reader.id).scope, 'read');
     });
   } finally { delete process.env.API_TOKEN; }

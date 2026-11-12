@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import {
   View, Text, ScrollView, StyleSheet, ActivityIndicator, TouchableOpacity,
-  useWindowDimensions, Alert,
+  useWindowDimensions, Alert, Linking,
 } from 'react-native';
+import { assessLink, describeRisk } from '../../../shared/linkSafety';
 import RenderHtml from 'react-native-render-html';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { api, errorMessage, openAttachment, resolveArchiveFolder } from '../api';
@@ -53,6 +54,28 @@ export default function ViewerScreen({ navigation, route }: Props) {
   const { t, ui } = useTheme();
   const styles = useMemo(() => makeStyles(t, ui), [t, ui]);
   const tr = useTr();
+
+  // Links: open ordinary ones directly; stop before one whose text or address
+  // is built to mislead, and say what it really opens. The sanitizer stamps
+  // each link with its visible text, which the renderer does not pass here.
+  const renderersProps = useMemo(() => ({
+    a: {
+      onPress: (_event: unknown, href: string, attribs: Record<string, string>) => {
+        const open = () => { Linking.openURL(href).catch(() => {}); };
+        const assessment = assessLink(href, attribs['data-link-text'] || '');
+        if (!assessment.risks.length) return open();
+        const reasons = assessment.risks.map(risk => describeRisk(risk, assessment, tr));
+        Alert.alert(
+          tr('This link may not go where it says'),
+          [...reasons, `${tr('It opens:')} ${href}`].join('\n\n'),
+          [
+            { text: tr('Cancel'), style: 'cancel' },
+            { text: tr('Open anyway'), style: 'destructive', onPress: open },
+          ],
+        );
+      },
+    },
+  }), [tr]);
 
   const [body, setBody] = useState<EmailBody | null>(null);
   // Bumped after unlocking an OpenPGP key, to open the message again.
@@ -450,6 +473,7 @@ export default function ViewerScreen({ navigation, route }: Props) {
                     p: { marginVertical: 6 },
                   }}
                   defaultTextProps={{ selectable: true }}
+                  renderersProps={renderersProps}
                 />
               </View>
             ) : body?.text ? (

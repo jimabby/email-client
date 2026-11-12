@@ -65,9 +65,8 @@ class ImapConnection {
     const client = new ImapFlow({
       host: this.account.imapHost,
       port: this.account.imapPort || 993,
-      secure: this.account.imapSecure !== false,
+      ...imapSecurity(this.account),
       auth: { user: this.account.email, pass: this.account.password },
-      tls: { rejectUnauthorized: this.account.allowInsecureTLS !== true },
       ...CONNECT_OPTIONS,
       logger: false
     });
@@ -128,6 +127,40 @@ function tlsOptions(account) {
   return { rejectUnauthorized: account.allowInsecureTLS !== true };
 }
 
+const LOOPBACK_MAIL_HOSTS = /^(localhost|127(?:\.\d{1,3}){3}|::1|\[::1\])$/i;
+
+/**
+ * May this connection continue without encryption when the server does not
+ * offer STARTTLS? Only a server on this machine (a local bridge) or an account
+ * that already opted out of certificate checks. Everywhere else, a missing
+ * STARTTLS is what a downgrade attack looks like: whoever sits on the network
+ * strips the capability from the greeting, and the login that follows hands
+ * them the password in clear text.
+ */
+function plaintextPermitted(account, host) {
+  return account.allowInsecureTLS === true || LOOPBACK_MAIL_HOSTS.test(String(host || '').trim());
+}
+
+/** Connection security for ImapFlow: implicit TLS, or STARTTLS that must succeed. */
+function imapSecurity(account) {
+  const secure = account.imapSecure !== false;
+  return {
+    secure,
+    ...(secure ? {} : { doSTARTTLS: plaintextPermitted(account, account.imapHost) ? undefined : true }),
+    tls: tlsOptions(account),
+  };
+}
+
+/** Connection security for nodemailer: implicit TLS, or STARTTLS that must succeed. */
+function smtpSecurity(account) {
+  const secure = account.smtpSecure === true;
+  return {
+    secure,
+    requireTLS: !secure && !plaintextPermitted(account, account.smtpHost),
+    tls: tlsOptions(account),
+  };
+}
+
 function smtpFingerprint(account) {
   return [account.smtpHost, account.smtpPort, account.smtpSecure, account.password, account.allowInsecureTLS].join('|');
 }
@@ -141,9 +174,8 @@ function getTransporter(account) {
   const transporter = nodemailer.createTransport({
     host: account.smtpHost,
     port: account.smtpPort || 587,
-    secure: account.smtpSecure || false,
+    ...smtpSecurity(account),
     auth: { user: account.email, pass: account.password },
-    tls: tlsOptions(account),
     pool: true,        // keep SMTP connections alive
     maxConnections: 1
   });
@@ -984,9 +1016,8 @@ async function testConnection(account) {
   const client = new ImapFlow({
     host: account.imapHost,
     port: account.imapPort || 993,
-    secure: account.imapSecure !== false,
+    ...imapSecurity(account),
     auth: { user: account.email, pass: account.password },
-    tls: { rejectUnauthorized: account.allowInsecureTLS !== true },
     // Never let a wrong host hang the "Add account" dialog indefinitely.
     greetingTimeout: 15000,
     socketTimeout: 30000,
@@ -1005,6 +1036,8 @@ module.exports = {
   sendRaw,
   saveRawDraft,
   _internals: { snippetFromSource, threadRoot, referencesFromHeaders, parseHeaderBlock, shouldSaveSentCopy, uidSet },
+  imapSecurity,
+  smtpSecurity,
   bulkSetFlag,
   bulkMove,
   bulkDelete,

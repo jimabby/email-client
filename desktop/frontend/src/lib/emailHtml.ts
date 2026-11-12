@@ -129,10 +129,13 @@ export function findUnsubscribeUrl(
 /**
  * Wrap sanitized body HTML in a complete document for the reader iframe.
  *
- * The iframe is sandboxed with neither `allow-scripts` nor `allow-same-origin`,
- * so this document has no script access and an opaque origin — it cannot reach
- * the parent, the API token, or anything else. `allow-popups` plus a base
- * target is what keeps links working: they open in the real browser.
+ * The iframe is sandboxed without `allow-scripts`, so nothing in this document
+ * can run — no script, handler, or javascript: URL — and so nothing in it can
+ * reach the parent, the API token, or anything else. It does have
+ * `allow-same-origin`, which only lets the parent measure the content (see
+ * ReaderFrame); without scripts the frame cannot use that origin itself.
+ * `allow-popups` plus a base target is what keeps links working: they open in
+ * the real browser.
  */
 export function buildReaderDocument(bodyHtml: string, theme: 'light' | 'dark', allowRemote = false): string {
   const palette = theme === 'dark'

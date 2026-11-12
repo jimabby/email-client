@@ -9,10 +9,12 @@ const pgp = require('../services/pgpService');
 // POST   /api/pgp/identities                    { email, name } make a key pair,
 //                                               or { email, armoredKey, passphrase } import one
 // GET    /api/pgp/identities/:email/public      the public key, to share
-// POST   /api/pgp/identities/:email/export      { passphrase } a protected private-key backup
+// POST   /api/pgp/identities/:email/export      { passphrase, currentPassphrase? } a protected private-key backup;
+//                                               a passphrase-protected key needs its current passphrase
 // DELETE /api/pgp/identities/:email
 // POST   /api/pgp/contacts                      { armoredKey } import public key(s)
 // POST   /api/pgp/contacts/from-attachment      { accountId, emailId, index, folder }
+// POST   /api/pgp/contacts/lookup               { emails } find keys in recipients' Web Key Directories
 // DELETE /api/pgp/contacts/:email
 // POST   /api/pgp/identities/:email/passphrase  { passphrase, enabled } require a passphrase (or stop)
 // POST   /api/pgp/unlock                        { email?, passphrase, hours? } unlock for a while
@@ -48,10 +50,10 @@ router.get('/identities/:email/public', (req, res) => {
 
 router.post('/identities/:email/export', async (req, res) => {
   try {
-    const armored = await pgp.exportIdentity(req.params.email, req.body?.passphrase);
+    const armored = await pgp.exportIdentity(req.params.email, req.body?.passphrase, { currentPassphrase: req.body?.currentPassphrase });
     res.setHeader('Cache-Control', 'private, no-store');
     res.json({ armoredKey: armored });
-  } catch (err) { fail(res, err); }
+  } catch (err) { fail(res, err, err.code === 'PGP_BAD_PASSPHRASE' ? 403 : 400); }
 });
 
 // Require (or stop requiring) a passphrase for this key. Master token only.
@@ -85,6 +87,13 @@ router.post('/contacts/from-attachment', async (req, res) => {
     const text = Buffer.from(attachment.content || '').toString('utf8');
     res.status(201).json({ imported: await pgp.importContactKeys(text, { source: 'attachment' }) });
   } catch (err) { fail(res, err); }
+});
+
+// Ask each recipient's domain for their key (Web Key Directory). Only on
+// request: a lookup tells that domain someone is about to write to them.
+router.post('/contacts/lookup', async (req, res) => {
+  try { res.json(await require('../services/wkdService').discover(req.body?.emails)); }
+  catch (err) { fail(res, err); }
 });
 
 router.delete('/contacts/:email', (req, res) => {

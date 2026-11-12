@@ -130,3 +130,23 @@ test('header encoding: ASCII stays readable, the rest becomes RFC 2047 words', (
   expect(encodeAddressList('张三 <z@x.example>')).toBe('=?UTF-8?B?5byg5LiJ?= <z@x.example>');
   expect(new TextDecoder().decode(base64ToBytes(bytesToBase64(new TextEncoder().encode('round trip ✓'))))).toBe('round trip ✓');
 });
+
+test('a key larger than one keychain item is split across items and read back whole', async () => {
+  const { privateKey } = await openpgp.generateKey({ type: 'rsa', rsaBits: 2048, userIDs: [{ email: 'big@example.org' }], passphrase: 'big key passphrase', format: 'armored' });
+  expect(privateKey.length).toBeGreaterThan(2048);
+  const SecureStore = require('expo-secure-store');
+  // Behave like a keychain that refuses oversized values.
+  const strictSet = async (k: string, v: string) => { if (v.length > 2048) throw new Error('value too large'); mockKeychain.set(k, v); };
+  SecureStore.setItemAsync.mockImplementation(strictSet);
+  try {
+    await importDeviceKey(privateKey, 'big key passphrase');
+    for (const value of mockKeychain.values()) expect(value.length).toBeLessThanOrEqual(2048);
+    lockDeviceKeys();
+    expect(await unlockDeviceKeys('big key passphrase')).toContain('big@example.org');
+    expect((await listDeviceKeys()).some(k => k.email === 'big@example.org')).toBe(true);
+    await removeDeviceKey('big@example.org');
+    expect([...mockKeychain.keys()].some(k => k.includes('-part-'))).toBe(false);
+  } finally {
+    SecureStore.setItemAsync.mockImplementation(async (k: string, v: string) => { mockKeychain.set(k, v); });
+  }
+}, 60000);

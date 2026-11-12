@@ -68,6 +68,7 @@
       "frontend/dist/**/*",
       "node_modules/**/*",
       "!backend/**/email-cache/**/*",
+      "!backend/**/search-index/**/*",
       "!backend/**/shared-drafts.json",
       "!backend/**/search-coverage.json",
       "build/icons/**/*"

@@ -118,6 +118,9 @@ app.use('/api/emails/:accountId/send', sendLimiter);
 app.use('/api/emails/:accountId/send-prebuilt', sendLimiter);
 app.use('/api/pgp/unlock', pgpUnlockLimiter);
 app.use('/api/pgp/identities/:email/passphrase', pgpUnlockLimiter);
+// Export checks the current passphrase of a protected key, so it is a guessing
+// oracle like unlock and gets the same limit.
+app.use('/api/pgp/identities/:email/export', pgpUnlockLimiter);
 
 // Provider callbacks and signed webhook endpoints cannot send the Hermes token.
 // Everything else under /api is private, including account metadata and AI APIs.
@@ -176,7 +179,7 @@ if (fs.existsSync(frontendDist)) {
     res.set('Content-Security-Policy', contentSecurityPolicy(nonce));
     // The built page carries an inline theme-bootstrap script; both it and the
     // token bootstrap below need the nonce to survive the policy above.
-    html = html.replace(/<script(?![^>]*src=)/g, `<script nonce="${nonce}"`);
+    html = html.replace(/<script(?![^>]*\bsrc=)/g, `<script nonce="${nonce}"`);
     // This page is NOT behind apiAuth — it cannot be, since it is what
     // bootstraps the credential. So the token only ever goes to a caller on
     // this machine (the Electron window). Handing it to a remote visitor would

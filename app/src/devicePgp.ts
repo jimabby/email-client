@@ -25,6 +25,58 @@ function bytesToHex(bytes: Uint8Array) { return Array.from(bytes, b => b.toStrin
 
 const unlocked = new Map<string, openpgp.PrivateKey>();
 
+// SecureStore documents 2048 bytes as the largest value it reliably keeps
+// (iOS Keychain items beyond that may be refused). A curve25519 key from the
+// desktop fits, but a passphrase-protected RSA-4096 key imported from another
+// client is around 7 KB. Larger values are split across numbered items, with
+// a small manifest under the key's own name.
+const CHUNK_CHARS = 1800;
+const MANIFEST = 'hermes-chunks:v1:';
+const partName = (name: string, i: number) => `${name}-part-${i}`;
+
+async function deleteParts(name: string, from = 0) {
+  const current = await SecureStore.getItemAsync(name);
+  const count = current?.startsWith(MANIFEST) ? Number(current.slice(MANIFEST.length)) || 0 : 0;
+  for (let i = from; i < count; i++) await SecureStore.deleteItemAsync(partName(name, i));
+}
+
+async function writeArmored(email: string, armored: string) {
+  const name = keyName(email);
+  if (armored.length <= CHUNK_CHARS) {
+    await deleteParts(name);
+    await SecureStore.setItemAsync(name, armored);
+    return;
+  }
+  const parts: string[] = [];
+  for (let i = 0; i < armored.length; i += CHUNK_CHARS) parts.push(armored.slice(i, i + CHUNK_CHARS));
+  // Parts beyond the new count belong to an older, longer value.
+  await deleteParts(name, parts.length);
+  for (let i = 0; i < parts.length; i++) await SecureStore.setItemAsync(partName(name, i), parts[i]);
+  // The manifest goes last: until it is written, readers see the old value.
+  await SecureStore.setItemAsync(name, `${MANIFEST}${parts.length}`);
+}
+
+async function readArmored(email: string): Promise<string | null> {
+  const name = keyName(email);
+  const value = await SecureStore.getItemAsync(name);
+  if (!value?.startsWith(MANIFEST)) return value;
+  const count = Number(value.slice(MANIFEST.length));
+  if (!Number.isInteger(count) || count <= 0 || count > 64) return null;
+  const parts: string[] = [];
+  for (let i = 0; i < count; i++) {
+    const part = await SecureStore.getItemAsync(partName(name, i));
+    if (part == null) return null; // incomplete: treat as missing rather than corrupt
+    parts.push(part);
+  }
+  return parts.join('');
+}
+
+async function deleteArmored(email: string) {
+  const name = keyName(email);
+  await deleteParts(name);
+  await SecureStore.deleteItemAsync(name);
+}
+
 async function readIndex(): Promise<string[]> {
   try { return JSON.parse((await SecureStore.getItemAsync(INDEX_KEY)) || '[]'); } catch { return []; }
 }
@@ -41,7 +93,7 @@ export interface DeviceKeyInfo { email: string; fingerprint: string; unlocked: b
 export async function listDeviceKeys(): Promise<DeviceKeyInfo[]> {
   const out: DeviceKeyInfo[] = [];
   for (const email of await readIndex()) {
-    const armored = await SecureStore.getItemAsync(keyName(email));
+    const armored = await readArmored(email);
     if (!armored) continue;
     try {
       const key = await openpgp.readPrivateKey({ armoredKey: armored });
@@ -77,7 +129,7 @@ export async function importDeviceKey(armoredKey: string, passphrase: string): P
   if (!emails.length) throw new Error('This key has no email address in its user IDs');
   const armored = key.armor();
   for (const email of emails) {
-    await SecureStore.setItemAsync(keyName(email), armored);
+    await writeArmored(email, armored);
     unlocked.set(email, opened);
   }
   await writeIndex([...(await readIndex()), ...emails]);
@@ -86,7 +138,7 @@ export async function importDeviceKey(armoredKey: string, passphrase: string): P
 
 export async function removeDeviceKey(email: string) {
   const address = email.toLowerCase();
-  await SecureStore.deleteItemAsync(keyName(address));
+  await deleteArmored(address);
   unlocked.delete(address);
   await writeIndex((await readIndex()).filter(e => e !== address));
 }
@@ -96,7 +148,7 @@ export async function unlockDeviceKeys(passphrase: string): Promise<string[]> {
   const opened: string[] = [];
   for (const email of await readIndex()) {
     if (unlocked.has(email)) { opened.push(email); continue; }
-    const armored = await SecureStore.getItemAsync(keyName(email));
+    const armored = await readArmored(email);
     if (!armored) continue;
     try {
       const key = await openpgp.decryptKey({ privateKey: await openpgp.readPrivateKey({ armoredKey: armored }), passphrase });

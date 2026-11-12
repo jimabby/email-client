@@ -277,9 +277,8 @@ function startImapWatcher(account) {
     const client = new ImapFlow({
       host: fresh.imapHost,
       port: fresh.imapPort || 993,
-      secure: fresh.imapSecure !== false,
+      ...require('./imapService').imapSecurity(fresh),
       auth: { user: fresh.email, pass: fresh.password },
-      tls: { rejectUnauthorized: fresh.allowInsecureTLS !== true },
       greetingTimeout: 15000,
       connectionTimeout: 30000,
       logger: false,

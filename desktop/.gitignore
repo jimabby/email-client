@@ -18,6 +18,7 @@ backend/master.key
 backend/email-cache.json
 backend/categories.json
 backend/search-index.json
+backend/search-index/
 backend/outbox.json
 backend/*.unreadable-*
 backend/*.tmp

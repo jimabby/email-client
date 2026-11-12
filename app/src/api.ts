@@ -27,7 +27,13 @@ function client() {
 }
 
 export interface SyncStatus { accountId: string; email: string; syncing?: boolean; scanned?: number; lastSuccessAt?: string; error?: string; indexedMessages: number }
-export interface AccessDevice { id: string; name: string; revokedAt?: string }
+export interface AccessDevice {
+  id: string; name: string; revokedAt?: string;
+  /** When this token last reached the API, and from where. */
+  lastUsedAt?: string; lastIp?: string | null;
+  /** Unused for 90 days: probably a replaced or lost device. */
+  stale?: boolean;
+}
 export const api = {
   contacts: () => client().get<{ email: string }[]>('/emails/contacts', { params: { limit: 100 } }).then(r => r.data),
   aiPrivacy: () => client().get<{ localOnly: boolean; automaticAccounts: string[] }>('/ai/privacy').then(r => r.data),
@@ -211,6 +217,9 @@ export const api = {
   readAllDigest: () => client().post<{ marked: number }>('/emails/digest/read-all', {}, { timeout: 60000 }).then((r) => r.data),
 
   // ─── OpenPGP ──────────────────────────────────────────────────────────────
+  /** Ask recipients' domains for their keys (Web Key Directory). */
+  lookupKeys: (emails: string[]) =>
+    client().post<{ found: { email: string; fingerprint: string }[]; notFound: string[]; skipped: string[] }>('/pgp/contacts/lookup', { emails }, { timeout: 120000 }).then((r) => r.data),
   pgpReadiness: (draft: { from: string; to?: string; cc?: string; bcc?: string }) =>
     client().post<{ canSign: boolean; canEncrypt: boolean; missing: string[]; locked?: boolean }>('/pgp/readiness', draft).then((r) => r.data),
   /** The still-encrypted part of a message, for a key held on this phone. */

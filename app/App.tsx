@@ -1,6 +1,6 @@
 import { flushLocalSends } from './src/offline';
 import DraftsScreen from './src/screens/DraftsScreen';
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { View, ActivityIndicator, TouchableOpacity, Text, AppState } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
@@ -31,6 +31,8 @@ import FollowupsScreen from './src/screens/FollowupsScreen';
 import ScreenerScreen from './src/screens/ScreenerScreen';
 import DigestScreen from './src/screens/DigestScreen';
 import { resumeBackgroundDeliveryIfNeeded } from './src/backgroundOutbox';
+import { useAppLock } from './src/appLock';
+import { LockScreen } from './src/components/LockScreen';
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
 
@@ -47,6 +49,23 @@ function Root() {
     const listener = AppState.addEventListener('change', state => { if (state === 'active') flush(); });
     return () => { clearInterval(timer); listener.remove(); };
   }, [serverReady, serverUrl, apiToken]);
+  // App lock: load the setting, and track leaving and returning.
+  const lockEnabled = useAppLock(s => s.enabled);
+  const lockLoaded = useAppLock(s => s.loaded);
+  const locked = useAppLock(s => s.locked);
+  const [appState, setAppState] = useState(AppState.currentState);
+  useEffect(() => {
+    useAppLock.getState().load().catch(() => {});
+    const sub = AppState.addEventListener('change', state => {
+      setAppState(state);
+      if (state === 'background') useAppLock.getState().wentAway();
+      else if (state === 'active') useAppLock.getState().cameBack();
+    });
+    return () => sub.remove();
+  }, []);
+  // Until the setting has loaded, cover the screen rather than flash mail.
+  const lockCover = !lockLoaded ? 'cover' : !lockEnabled ? null : locked ? 'locked' : appState !== 'active' ? 'cover' : null;
+
   const navigationRef = useRef<NavigationContainerRef<RootStackParamList>>(null);
   // A notification can arrive before the navigator is mounted (a cold start
   // from a tapped banner), so the target is held until navigation is ready.
@@ -207,6 +226,7 @@ function Root() {
           <Stack.Screen name="Digest" component={DigestScreen} options={{ title: tr('Digest') }} />
         </Stack.Navigator>
       </NavigationContainer>
+      {lockCover && <LockScreen coverOnly={lockCover === 'cover'} />}
     </>
   );
 }

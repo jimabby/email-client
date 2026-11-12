@@ -69,7 +69,19 @@ export function EncryptionSettings() {
 
   const generate = (email: string, name: string) => run(() => pgpApi.generate(email, name), t('Key created for {email}', { email }))
 
-  const exportPrivate = async (email: string) => {
+  const exportPrivate = async (email: string, locked: boolean) => {
+    // A protected key is only handed out to someone who knows its passphrase,
+    // even while it is unlocked for reading.
+    let current: string | null | undefined
+    if (locked) {
+      current = await promptDialog({
+        title: t('Back up private key'),
+        label: t('Enter the passphrase this key is protected with.'),
+        secret: true,
+        confirmLabel: t('Continue'),
+      })
+      if (!current) return
+    }
     const pass = await promptDialog({
       title: t('Back up private key'),
       label: t('Choose a passphrase to protect the backup (8 characters or more). You will need it to import the key anywhere else.'),
@@ -77,7 +89,7 @@ export function EncryptionSettings() {
       confirmLabel: t('Export'),
     })
     if (!pass) return
-    await run(async () => saveText(`${email}-private.asc`, await pgpApi.exportIdentity(email, pass)), t('Backup saved. Keep it somewhere safe.'))
+    await run(async () => saveText(`${email}-private.asc`, await pgpApi.exportIdentity(email, pass, current || undefined)), t('Backup saved. Keep it somewhere safe.'))
   }
 
   const removeIdentity = async (email: string) => {
@@ -167,7 +179,7 @@ export function EncryptionSettings() {
                       <>
                         <button disabled={busy} onClick={() => key.publicKey && copy(key.publicKey)} className="btn-ghost text-[11px] px-2 py-1 rounded-md">{t('Copy public key')}</button>
                         <button disabled={busy} onClick={() => key.publicKey && saveText(`${email}.asc`, key.publicKey)} className="btn-ghost text-[11px] px-2 py-1 rounded-md">{t('Save public key')}</button>
-                        <button disabled={busy} onClick={() => exportPrivate(email)} className="btn-ghost text-[11px] px-2 py-1 rounded-md">{t('Back up')}</button>
+                        <button disabled={busy} onClick={() => exportPrivate(email, key.locked === true)} className="btn-ghost text-[11px] px-2 py-1 rounded-md">{t('Back up')}</button>
                         <button disabled={busy} onClick={() => removeIdentity(email)} className="text-[11px] px-2 py-1 rounded-md text-danger hover:bg-danger/10">{t('Delete')}</button>
                       </>
                     ) : (

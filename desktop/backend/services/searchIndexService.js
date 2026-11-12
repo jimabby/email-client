@@ -12,11 +12,19 @@ const secrets = require('./secretStore');
 //
 // Documents hold headers plus body text; the postings map is rebuilt from the
 // documents on load (fast enough at the default 50k-document cap, which
-// HERMES_SEARCH_MAX_DOCS can raise) so only one file has to stay consistent
-// on disk.
+// HERMES_SEARCH_MAX_DOCS can raise), so only the documents live on disk.
+//
+// They are spread over SHARD_COUNT sealed files by a hash of the message id,
+// and only shards that changed are rewritten. A single file used to be
+// serialised, encrypted, and written whole every few seconds while anything
+// changed: at 50k messages that is a couple of hundred megabytes and half a
+// second of a blocked event loop per save, and near the body cap the JSON
+// would outgrow the largest string V8 can build, so saving failed outright.
 
 const DATA_DIR = process.env.HERMES_DATA_DIR || path.join(__dirname, '..');
-const INDEX_FILE = path.join(DATA_DIR, 'search-index.json');
+const LEGACY_INDEX_FILE = path.join(DATA_DIR, 'search-index.json');
+const INDEX_DIR = path.join(DATA_DIR, 'search-index');
+const SHARD_COUNT = 64;
 const MAX_DOCS = Number(process.env.HERMES_SEARCH_MAX_DOCS) || 50000;
 const MAX_BODY_CHARS = 20000;
 
@@ -24,6 +32,30 @@ const MAX_BODY_CHARS = 20000;
 const docs = new Map();
 /** @type {Map<string, Set<string>>} token -> emailIds */
 const postings = new Map();
+
+/** FNV-1a, so a document always lands in the same shard. */
+function shardOf(id) {
+  let hash = 0x811c9dc5;
+  const text = String(id);
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash % SHARD_COUNT;
+}
+const shardFile = (shard) => path.join(INDEX_DIR, `shard-${String(shard).padStart(2, '0')}.bin`);
+
+/** Shards with changes not yet on disk. */
+const dirtyShards = new Set();
+
+function putDoc(doc) {
+  docs.set(doc.id, doc);
+  dirtyShards.add(shardOf(doc.id));
+}
+
+function dropDoc(id) {
+  if (docs.delete(id)) dirtyShards.add(shardOf(id));
+}
 
 // Very common English words carry no signal and blow up the postings map.
 const STOPWORDS = new Set([
@@ -129,43 +161,114 @@ function tokensWithPrefix(prefix) {
 
 // ─── Persistence ────────────────────────────────────────────────────────────
 
-let dirty = false;
 let saveTimer = null;
+let saving = null;
 
 function scheduleSave() {
-  dirty = true;
   if (saveTimer) return;
-  saveTimer = setTimeout(() => { saveTimer = null; flush(); }, 5000);
+  saveTimer = setTimeout(() => {
+    saveTimer = null;
+    flushIncrementally().catch(e => console.error('[search] Failed to persist index:', e.message));
+  }, 5000);
   saveTimer.unref?.();
 }
 
-function flush() {
-  if (!dirty) return;
-  dirty = false;
+function writeShard(shard) {
+  const tmp = `${shardFile(shard)}.tmp`;
+  const shardDocs = [];
+  for (const doc of docs.values()) if (shardOf(doc.id) === shard) shardDocs.push(doc);
+  // The index holds message bodies, so it is sealed like the mail cache.
+  fs.writeFileSync(tmp, secrets.sealText(JSON.stringify({ version: 3, shard, docs: shardDocs })), { mode: 0o600 });
+  fs.renameSync(tmp, shardFile(shard));
+}
+
+/**
+ * Write one changed shard. A shard that fails stays dirty, so its changes
+ * are retried on the next save instead of being forgotten.
+ */
+function flushShard(shard) {
+  dirtyShards.delete(shard);
   try {
-    const tmp = `${INDEX_FILE}.tmp`;
-    // The index holds message bodies, so it is sealed like the mail cache.
-    fs.writeFileSync(tmp, secrets.sealText(JSON.stringify({ version: 2, docs: Array.from(docs.values()) })), { mode: 0o600 });
-    fs.renameSync(tmp, INDEX_FILE);
+    writeShard(shard);
+    return true;
   } catch (e) {
-    console.error('[search] Failed to persist index:', e.message);
+    dirtyShards.add(shard);
+    console.error(`[search] Failed to persist index shard ${shard}:`, e.message);
+    return false;
   }
+}
+
+function prepareDir() {
+  fs.mkdirSync(INDEX_DIR, { recursive: true, mode: 0o700 });
+}
+
+/** Write every changed shard now. For shutdown, backfill completion, and tests. */
+function flush() {
+  if (!dirtyShards.size) return;
+  prepareDir();
+  for (const shard of Array.from(dirtyShards)) flushShard(shard);
+  retireLegacyFile();
+}
+
+/**
+ * The scheduled save: one shard at a time, yielding between them, so a save
+ * never holds the event loop for more than a single shard's worth of work.
+ */
+function flushIncrementally() {
+  if (saving) return saving;
+  saving = (async () => {
+    prepareDir();
+    while (dirtyShards.size) {
+      const [shard] = dirtyShards;
+      flushShard(shard);
+      await new Promise(resolve => setImmediate(resolve));
+      // A shard that keeps failing must not spin; the next save retries it.
+      if (dirtyShards.has(shard)) break;
+    }
+    retireLegacyFile();
+  })().finally(() => { saving = null; });
+  return saving;
+}
+
+/** Once every shard is on disk, the pre-shard single file is redundant. */
+function retireLegacyFile() {
+  if (dirtyShards.size || !fs.existsSync(LEGACY_INDEX_FILE)) return;
+  try { fs.unlinkSync(LEGACY_INDEX_FILE); } catch { /* removed on a later save */ }
 }
 
 // "acc::uid" — an IMAP id from before the folder was part of it. Those
 // documents would duplicate the re-indexed "acc::INBOX::uid" ones.
 const LEGACY_IMAP_ID = /^[^:]+::\d+$/;
 
+function addLoaded(doc) {
+  if (LEGACY_IMAP_ID.test(doc.id)) { dirtyShards.add(shardOf(doc.id)); return; }
+  docs.set(doc.id, doc);
+  addPostings(doc);
+}
+
 function load() {
   try {
-    if (!fs.existsSync(INDEX_FILE)) return;
-    const raw = JSON.parse(secrets.openText(fs.readFileSync(INDEX_FILE)));
-    for (const doc of raw.docs || []) {
-      if (LEGACY_IMAP_ID.test(doc.id)) { dirty = true; continue; }
-      docs.set(doc.id, doc);
-      addPostings(doc);
+    if (fs.existsSync(INDEX_DIR)) {
+      for (let shard = 0; shard < SHARD_COUNT; shard++) {
+        const file = shardFile(shard);
+        if (!fs.existsSync(file)) continue;
+        try {
+          const raw = JSON.parse(secrets.openText(fs.readFileSync(file)));
+          for (const doc of raw.docs || []) addLoaded(doc);
+        } catch (e) {
+          // One unreadable shard costs only its own documents; they are
+          // re-indexed as mail is read again.
+          console.error(`[search] Skipping unreadable index shard ${shard}:`, e.message);
+        }
+      }
+    } else if (fs.existsSync(LEGACY_INDEX_FILE)) {
+      // Migrate the single-file index: every shard is written on the next save.
+      const raw = JSON.parse(secrets.openText(fs.readFileSync(LEGACY_INDEX_FILE)));
+      for (const doc of raw.docs || []) addLoaded(doc);
+      for (let shard = 0; shard < SHARD_COUNT; shard++) dirtyShards.add(shard);
+      scheduleSave();
     }
-    console.log(`🔎 Search index loaded (${docs.size} messages)`);
+    if (docs.size) console.log(`🔎 Search index loaded (${docs.size} messages)`);
   } catch (e) {
     console.error('[search] Failed to load index, starting empty:', e.message);
     docs.clear();
@@ -187,7 +290,7 @@ function evictIfNeeded() {
   const sorted = Array.from(docs.values()).sort((a, b) => (a.ts || 0) - (b.ts || 0));
   for (const doc of sorted.slice(0, docs.size - target)) {
     removePostings(doc);
-    docs.delete(doc.id);
+    dropDoc(doc.id);
   }
 }
 
@@ -215,7 +318,7 @@ function upsert(fields) {
     ts: Date.parse(fields.date ?? existing?.date ?? '') || existing?.ts || Date.now(),
   };
 
-  docs.set(doc.id, doc);
+  putDoc(doc);
   addPostings(doc);
   evictIfNeeded();
   scheduleSave();
@@ -263,7 +366,7 @@ function remove(emailId) {
   const doc = docs.get(emailId);
   if (!doc) return;
   removePostings(doc);
-  docs.delete(emailId);
+  dropDoc(emailId);
   scheduleSave();
 }
 
@@ -271,7 +374,7 @@ function removeAccount(accountId) {
   for (const doc of Array.from(docs.values())) {
     if (doc.accountId === accountId) {
       removePostings(doc);
-      docs.delete(doc.id);
+      dropDoc(doc.id);
     }
   }
   scheduleSave();
@@ -282,6 +385,7 @@ function setFlags(emailId, { read, starred } = {}) {
   if (!doc) return;
   if (typeof read === 'boolean') doc.read = read;
   if (typeof starred === 'boolean') doc.starred = starred;
+  dirtyShards.add(shardOf(emailId));
   scheduleSave();
 }
 
@@ -493,5 +597,5 @@ module.exports = {
   /** Every indexed document. The contacts book is derived from these. */
   allDocuments: () => docs.values(),
   // exported for tests
-  _internals: { tokenize, parseQuery, score, tokensWithPrefix },
+  _internals: { tokenize, parseQuery, score, tokensWithPrefix, shardOf, INDEX_DIR, LEGACY_INDEX_FILE, SHARD_COUNT, dirtyShards },
 };

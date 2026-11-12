@@ -30,7 +30,14 @@ export function RecoverySettings() {
       <TextInput accessibilityLabel="Device name" value={name} onChangeText={setName} placeholder={tr('Device name')} style={{ color: t.text }} />
       <TouchableOpacity onPress={async () => { try { const device = await api.addDevice(name); setToken(device.token); setName(''); await refresh(); } catch (e) { setError(errorMessage(e)); } }}><Text style={{ color: t.accent }}>{tr('Create token')}</Text></TouchableOpacity>
       {!!token && <View><Text selectable style={{ color: t.text }}>{token}</Text><Text style={{ color: t.textMuted }}>{tr('Copy this token now. It is shown only once.')}</Text><TouchableOpacity onPress={() => setToken('')}><Text style={{ color: t.accent }}>{tr('Done')}</Text></TouchableOpacity></View>}
-      {devices.map(device => <View key={device.id}><Text style={{ color: t.text }}>{device.name} - {device.revokedAt ? tr('Revoked') : tr('Active')}</Text>{!device.revokedAt && <TouchableOpacity onPress={() => api.revokeDevice(device.id).then(refresh).catch(e => setError(errorMessage(e)))}><Text style={{ color: t.danger }}>{tr('Revoke')}</Text></TouchableOpacity>}</View>)}
+      {devices.map(device => <View key={device.id}><Text style={{ color: t.text }}>{device.name} - {device.revokedAt ? tr('Revoked') : tr('Active')}</Text>{!device.revokedAt && (
+        <Text style={{ color: device.stale ? t.danger : t.textMuted, fontSize: 12 }}>
+          {device.lastUsedAt
+            ? tr('Last used {time} from {ip}', { time: new Date(device.lastUsedAt).toLocaleString(), ip: device.lastIp || tr('an unknown address') })
+            : tr('Never used')}
+          {device.stale ? ` · ${tr('Not used for 90 days. Revoke it if the device is gone.')}` : ''}
+        </Text>
+      )}{!device.revokedAt && <TouchableOpacity onPress={() => api.revokeDevice(device.id).then(refresh).catch(e => setError(errorMessage(e)))}><Text style={{ color: t.danger }}>{tr('Revoke')}</Text></TouchableOpacity>}</View>)}
     </>}
   </View>;
 }

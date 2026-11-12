@@ -140,10 +140,20 @@ async function importIdentity({ email, armoredKey, passphrase }) {
  * another OpenPGP client. A key made here exists nowhere else; losing it
  * means losing every message encrypted to it.
  */
-async function exportIdentity(email, passphrase) {
+async function exportIdentity(email, passphrase, { currentPassphrase } = {}) {
   const entry = store.getPgpKeys().identities[lower(email)];
   if (!entry) throw new Error('No key for that address');
   if (String(passphrase || '').length < 8) throw new Error('Choose a passphrase of at least 8 characters');
+  // A passphrase-protected key leaves only with its passphrase, even while it
+  // is unlocked for reading. Otherwise whoever holds an API token during that
+  // window could re-wrap the key under a passphrase of their own and take it.
+  if (entry.locked === true) {
+    if (!currentPassphrase) {
+      throw Object.assign(new Error('Enter the passphrase this key is protected with to back it up'), { code: 'PGP_PASSPHRASE_REQUIRED' });
+    }
+    const opened = await decryptStored(entry, currentPassphrase);
+    return (await openpgp.encryptKey({ privateKey: opened, passphrase: String(passphrase) })).armor();
+  }
   const key = await usablePrivateKey(lower(email));
   const locked = await openpgp.encryptKey({ privateKey: key, passphrase: String(passphrase) });
   return locked.armor();
@@ -818,5 +828,5 @@ module.exports = {
   protect,
   looksProtected,
   open,
-  _internals: { partsOf, splitHeaderBody, headerValue, paramOf, recipientsOf, innerEntity, parsedKeys, unlocked },
+  _internals: { partsOf, splitHeaderBody, headerValue, paramOf, recipientsOf, innerEntity, parsedKeys, unlocked, emailsOf },
 };

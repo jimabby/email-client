@@ -39,8 +39,14 @@ test('offline compose survives reload encrypted and flushes with the same reques
   await page.reload(); await page.getByLabel('Storage passphrase').fill('test-only-storage-passphrase'); await page.getByRole('button', { name: 'Unlock', exact: true }).click()
   await expect.poll(() => page.evaluate(async () => (await import('/src/lib/localOutbox.ts')).count())).toBe(1)
   await page.route('**/api/emails/one/send', async route => { expect(route.request().postDataJSON().requestId).toBe(requestId); await route.fulfill({ json: { jobId: 'accepted', queued: true } }) })
-  await page.evaluate(async () => (await import('/src/lib/localOutbox.ts')).flush())
-  expect(await page.evaluate(async () => (await import('/src/lib/localOutbox.ts')).count())).toBe(0)
+  // The app's own flush loop starts on unlock and may still be in flight
+  // (against the aborting route); a flush during it returns at once. Retry
+  // until the queue drains rather than assume this call wins the race.
+  await expect.poll(() => page.evaluate(async () => {
+    const outbox = await import('/src/lib/localOutbox.ts')
+    await outbox.flush()
+    return outbox.count()
+  })).toBe(0)
 })
 test('storage failure preserves composer and does not claim offline success', async ({ page }) => {
   await setup(page); await compose(page)
