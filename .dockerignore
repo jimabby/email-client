@@ -1,0 +1,38 @@
+# Build-context filter for builders that read the context root (the legacy
+# builder). deploy/Dockerfile.dockerignore is the same list; BuildKit prefers
+# it. Keep the two in step.
+#
+# Secrets and runtime state are per-installation data generated in
+# HERMES_DATA_DIR at runtime. A copy baked into the image would ship the
+# building machine's credentials and mail to every container that runs it.
+# Patterns are unanchored so they match at any depth.
+
+.git
+app
+docs
+dist-review
+**/node_modules
+**/dist
+**/dist-electron
+**/playwright-report
+**/test-results
+desktop/electron
+desktop/build
+desktop/backend/test
+
+**/.env
+**/.env.*
+**/*.key
+**/accounts.json
+**/email-cache.json
+**/email-cache
+**/categories.json
+**/search-index.json
+**/search-index
+**/outbox.json
+**/state.json
+**/shared-drafts.json
+**/search-coverage.json
+**/*.unreadable-*
+**/*.tmp
+**/*.log

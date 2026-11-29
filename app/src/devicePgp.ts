@@ -3,7 +3,14 @@ import * as SecureStore from 'expo-secure-store';
 import * as Crypto from 'expo-crypto';
 import PostalMime from 'postal-mime';
 import { innerEntity, pgpMimeMessage, recipientsOf, addressOf, bytesToBase64, type OutgoingAttachment } from './mime';
+import { installDecompressionLimit, DecompressionLimitError } from './inflateLimit';
 import type { PgpStatus } from './types';
+
+// OpenPGP.js 5 inflates compressed messages without any limit. A packet of
+// zeros expands about 1000:1, so a few megabytes of mail could take the app's
+// memory with it. Every compressed packet is measured before it is opened.
+export const MAX_INFLATED_BYTES = 64 * 1024 * 1024;
+installDecompressionLimit(openpgp as unknown as Parameters<typeof installDecompressionLimit>[0], MAX_INFLATED_BYTES);
 
 /**
  * OpenPGP keys held on this phone.
@@ -207,6 +214,15 @@ export interface DecryptedMessage {
   html: string
   attachments: DecryptedAttachment[]
   pgp: PgpStatus
+  /** With pgp.partial: text outside the encrypted block, kept apart. */
+  unprotectedText?: string
+}
+
+/** The text around an inline block, or '' when the block is all there is. */
+export function outsideBlock(text: string, block: string): string {
+  const at = text.indexOf(block);
+  if (at < 0) return '';
+  return [text.slice(0, at).trim(), text.slice(at + block.length).trim()].filter(Boolean).join('\n\n');
 }
 
 /**
@@ -231,18 +247,26 @@ export async function decryptPayload(
       verificationKeys,
       format: 'binary',
     });
-  } catch {
+  } catch (err) {
+    if (err instanceof DecompressionLimitError || (err instanceof Error && /DecompressionLimitError|refused to open|cannot measure|BZip2/.test(`${err.name} ${err.message}`))) {
+      return { text: '', html: '', attachments: [], pgp: { encrypted: true, decrypted: false, error: `${err instanceof Error ? err.message : 'This message was not opened.'} A genuine message is never this large; treat it as hostile.` } };
+    }
     return { text: '', html: '', attachments: [], pgp: { encrypted: true, decrypted: false, error: 'None of the keys on this phone can open this message.' } };
   }
   const signature = await evaluateSignatures(result.signatures, sender, verificationKeys);
   const data = result.data as Uint8Array;
 
   if (payload.kind === 'inline') {
+    // The decrypted block is the message. Text around it travelled in the
+    // clear (a list footer, or words someone added to borrow the encryption
+    // badge), so it comes back apart from it, and the message is flagged.
     const plain = new TextDecoder().decode(data);
+    const unprotected = outsideBlock(payload.text || '', payload.armored);
     return {
-      text: (payload.text || '').replace(payload.armored, plain) || plain,
+      text: plain,
       html: '', attachments: [],
-      pgp: { encrypted: true, decrypted: true, ...signature } as PgpStatus,
+      ...(unprotected ? { unprotectedText: unprotected } : {}),
+      pgp: { encrypted: true, decrypted: true, ...signature, ...(unprotected ? { partial: true } : {}) } as PgpStatus,
     };
   }
 

@@ -175,8 +175,8 @@ async function runDailyReport() {
       return;
     }
 
-    // Save for in-app notification
-    store.savePendingReport(report);
+    // Save for in-app notification. It stays until a client dismisses it.
+    store.savePendingReport({ ...report, createdAt: new Date().toISOString() });
 
     // Send as email to each account
     const accounts = store.getAccounts();

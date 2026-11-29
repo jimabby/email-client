@@ -48,7 +48,9 @@ const READ_WRITES = [
   ['POST', /^\/emails\/[^/]+\/message\/[^/]+\/attachment\/[^/]+\/ticket$/],
   ['POST', /^\/emails\/devices$/],
   ['DELETE', /^\/emails\/devices$/],
-  ['POST', /^\/ai\/(smart-replies|thread-summary|priority|extract-actions|summarize-attachment|chat)$/],
+  ['POST', /^\/ai\/(smart-replies|thread-summary|priority|extract-actions|summarize-attachment|chat|translate)$/],
+  // Reading the daily report never changed anything; closing it only hides it.
+  ['POST', /^\/emails\/daily-report\/dismiss$/],
 ];
 
 const matches = (list, method, path) => list.some(([m, re]) => (m === '*' || m === method) && re.test(path));

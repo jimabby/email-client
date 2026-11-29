@@ -82,8 +82,12 @@ so the phone cannot use it.
   actions (swipe right to archive, left to delete — with Undo). Long press to
   select several, then archive, delete, or mark read/unread together
 - **Viewer** - full email with the earlier messages in its conversation, star,
-  delete, archive, snooze, reply, attachments, and the AI summary / smart
-  replies when a key is configured on the server
+  delete, archive, snooze, reply, attachments, and AI summary, reply
+  suggestions, and translation (into the app's language) when a key is
+  configured on the server. AI runs only when you tap; for an encrypted
+  message the app asks first, because its decrypted text would leave the
+  phone (for a message decrypted on the phone, the server would see it for
+  the first time)
 - **Compose** - new message, reply, encrypted local draft recovery, attachments,
   send later, undo send, and OpenPGP encryption once the address has a key
   (keys are managed in the desktop app's Settings → Encryption)
@@ -146,6 +150,11 @@ pipeline that drives the desktop's toasts — so mail arrives with the app close
 and the desktop switched off. Tapping a notification opens that exact message.
 Snoozed messages notify when they wake.
 
+A notification's text passes through Expo's service and Apple's or Google's
+push network, and shows on the lock screen. **Hide sender and subject** makes
+the server send this phone only "New message" (in the app's language); tapping
+it still opens the message. It is always on while the app lock is on.
+
 Push needs a physical device; a simulator has no transport for it.
 
 ## Appearance
@@ -164,6 +173,12 @@ readers cannot drift apart.
 
 Attachments open through a single-use link that expires in two minutes, so the
 API token never reaches the system browser's history.
+
+OpenPGP.js 5 has no limit of its own on how far a compressed message may
+expand, so the phone measures every compressed packet before opening it
+(`src/inflateLimit.ts`) and refuses one that would pass 64 MB, along with BZip2,
+whose size cannot be checked first. Inline OpenPGP with other text around the
+protected block is marked as partly encrypted, and that text is shown apart.
 
 ## Stack
 

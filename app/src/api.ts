@@ -34,10 +34,21 @@ export interface AccessDevice {
   /** Unused for 90 days: probably a replaced or lost device. */
   stale?: boolean;
 }
+export interface AiPrivacy {
+  localOnly: boolean;
+  /** Accounts whose drafts the desktop may complete after a typing pause. */
+  automaticAccounts: string[];
+  /** Accounts whose messages the desktop may suggest replies for as they open. */
+  automaticReaderAccounts: string[];
+}
+
 export const api = {
   contacts: () => client().get<{ email: string }[]>('/emails/contacts', { params: { limit: 100 } }).then(r => r.data),
-  aiPrivacy: () => client().get<{ localOnly: boolean; automaticAccounts: string[] }>('/ai/privacy').then(r => r.data),
-  saveAiPrivacy: (value: { localOnly: boolean; automaticAccounts: string[] }) => client().put('/ai/privacy', value),
+  aiPrivacy: () => client().get<AiPrivacy>('/ai/privacy').then(r => ({ ...r.data, automaticReaderAccounts: r.data.automaticReaderAccounts || [] })),
+  saveAiPrivacy: (value: AiPrivacy) => client().put('/ai/privacy', value),
+  /** Only on request; the phone never translates by itself. */
+  translate: (data: { subject?: string; text: string; target: string }) =>
+    client().post<{ subject: string; text: string; target: string; truncated: boolean }>('/ai/translate', data, { timeout: 120000 }).then(r => r.data),
   coverage: () => client().get('/emails/search-coverage').then(r => r.data),
   backfill: (data: { accountId: string; folder: string; since?: string; until?: string }) => client().post('/emails/search-backfill', data),
   sharedDrafts: () => client().get<any[]>('/emails/shared-drafts').then(r => r.data),
@@ -337,8 +348,8 @@ export const api = {
     client().post<{ text: string }>('/ai/suggest-text', data, { timeout: 90000 }).then((r) => r.data.text),
 
   // ─── Push registration ────────────────────────────────────────────────────
-  registerDevice: (token: string, platform: string) =>
-    client().post('/emails/devices', { token, platform }).then((r) => r.data),
+  registerDevice: (token: string, platform: string, options: { privateContent?: boolean; language?: string } = {}) =>
+    client().post('/emails/devices', { token, platform, ...options }).then((r) => r.data),
 
   unregisterDevice: (token: string) =>
     client().delete('/emails/devices', { data: { token } }).then((r) => r.data),

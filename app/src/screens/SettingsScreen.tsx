@@ -10,7 +10,7 @@ import { api, errorMessage } from '../api';
 import { useTheme, type ThemePreference } from '../ThemeContext';
 import { radius, space, type Palette } from '../theme';
 import type { Ui } from '../ui';
-import { registerForPush, unregisterPush } from '../push';
+import { registerForPush, unregisterPush, pushHideChoice, setPushContentHidden, refreshPushRegistration } from '../push';
 import type { RootStackParamList } from '../navigation';
 import { useTr, useLanguageStore, LANGUAGE_NAMES, type LanguagePreference } from '../i18n';
 import { useAppLock, lockAvailable, GRACE_OPTIONS, type GraceSeconds } from '../appLock';
@@ -47,9 +47,17 @@ export default function SettingsScreen({ navigation }: Props) {
         return;
       }
       await useAppLock.getState().setEnabled(enabled, enabled ? tr('Turn on app lock') : tr('Turn off app lock'));
+      // With the lock on, notifications stop naming senders and subjects.
+      await refreshPushRegistration();
     } finally {
       setLockBusy(false);
     }
+  };
+  const [hideContent, setHideContent] = useState(false);
+  useEffect(() => { pushHideChoice().then(setHideContent).catch(() => {}); }, []);
+  const toggleHideContent = async (hidden: boolean) => {
+    setHideContent(hidden);
+    await setPushContentHidden(hidden).catch(() => {});
   };
   const graceLabel = (seconds: GraceSeconds) => seconds === 0 ? tr('Immediately') : seconds === 60 ? tr('After 1 minute') : tr('After 5 minutes');
 
@@ -182,6 +190,22 @@ export default function SettingsScreen({ navigation }: Props) {
             />
           )}
       </View>
+      <View style={styles.switchRow}>
+        <Text style={styles.switchLabel}>{tr('Hide sender and subject')}</Text>
+        <Switch
+          value={hideContent || lockEnabled}
+          disabled={lockEnabled}
+          onValueChange={toggleHideContent}
+          accessibilityLabel={tr('Hide sender and subject')}
+          trackColor={{ true: t.accent, false: t.bgInput }}
+          thumbColor={t.bgElevated}
+        />
+      </View>
+      <Text style={styles.help}>
+        {lockEnabled
+          ? tr('On while the app lock is on: notifications say only “New message”, so nothing from your mail shows on the lock screen or passes through Apple’s or Google’s push service.')
+          : tr('Notifications say only “New message”. Their text passes through Expo and Apple’s or Google’s push service and shows on the lock screen; with this on, none of it comes from your mail.')}
+      </Text>
 
       {/* ─── App lock ────────────────────────────────────────────────────── */}
       <Text style={[styles.label, { marginTop: 28 }]}>{tr('App lock')}</Text>
@@ -256,7 +280,11 @@ export default function SettingsScreen({ navigation }: Props) {
             <TouchableOpacity
               key={option.value}
               style={[styles.segmentItem, active && styles.segmentItemActive]}
-              onPress={() => setLanguagePreference(option.value)}
+              onPress={() => {
+                setLanguagePreference(option.value);
+                // Hidden-content notifications are worded on the server.
+                refreshPushRegistration();
+              }}
               accessibilityRole="button"
               accessibilityState={{ selected: active }}
             >

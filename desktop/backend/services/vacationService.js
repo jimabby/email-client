@@ -1,5 +1,6 @@
 const store = require('../store');
 const contacts = require('./contactsService');
+const authResults = require('./authResultsService');
 
 // Vacation auto-responder.
 //
@@ -122,6 +123,42 @@ function isDirectlyAddressed(headers, account) {
   return addresses.some(address => own.has(address));
 }
 
+/**
+ * The envelope sender from a Return-Path header: an address, '' for the null
+ * path "<>" (a bounce or another automatic message), or null when absent.
+ */
+function envelopeSender(value) {
+  if (value === undefined || value === null) return null;
+  const text = String(value).trim();
+  if (!text) return null;
+  const inner = text.match(/<([^>]*)>/);
+  const address = (inner ? inner[1] : text).trim().toLowerCase();
+  return address.includes('@') ? address : '';
+}
+
+/**
+ * Who an auto-reply goes to, or null for none — RFC 3834 §2-4 and RFC 5230:
+ *   - never to a null return path (a bounce, a delivery report);
+ *   - never when the receiving server found the sender forged — replying
+ *     would hand the out-of-office to whichever stranger was impersonated
+ *     (backscatter);
+ *   - to the envelope sender, where delivery problems go, rather than a From
+ *     anyone can type; the From only when there is no Return-Path.
+ */
+function replyTarget(email, headers) {
+  const fromAddress = addressOf(email.from);
+  const returnPath = envelopeSender(headers['return-path']);
+  if (returnPath === '') return null;
+  const verdict = authResults.summarize(headers['authentication-results'], email.from);
+  if (verdict.status === 'fail') return null;
+  if (returnPath) {
+    // The envelope sender is what SPF vouches for.
+    if (verdict.spf === 'fail') return null;
+    return isSuppressedAddress(returnPath) ? null : returnPath;
+  }
+  return fromAddress;
+}
+
 function getService(accountType) {
   if (accountType === 'gmail') return require('./gmailService');
   if (accountType === 'outlook') return require('./outlookService');
@@ -177,7 +214,15 @@ async function respondTo(emails, account, { loadHeaders = fetchPolicyHeaders } =
     if (looksAutomated({ ...email, headers })) continue;
     if (!isDirectlyAddressed(headers, account)) continue;
 
-    const sender = addressOf(email.from);
+    const sender = replyTarget(email, headers);
+    if (!sender) continue;
+    // The envelope sender may differ from the From the cheap checks saw.
+    if (sender !== addressOf(email.from)) {
+      const own = new Set([String(account.email || '').toLowerCase(), ...(account.aliases || []).map(a => String(a.email || '').toLowerCase())]);
+      if (own.has(sender)) continue;
+      const last = store.lastAutoReplyTo(sender);
+      if (last && Date.now() - Date.parse(last) < config.cooldownDays * 86400000) continue;
+    }
     const subject = String(email.subject || '').replace(/^(re|fwd?)\s*:\s*/i, '').trim();
 
     try {
@@ -210,5 +255,5 @@ module.exports = {
   isActive,
   shouldReply,
   respondTo,
-  _internals: { addressOf, isSuppressedAddress, looksAutomated, isDirectlyAddressed, DEFAULT_COOLDOWN_DAYS },
+  _internals: { addressOf, isSuppressedAddress, looksAutomated, isDirectlyAddressed, envelopeSender, replyTarget, DEFAULT_COOLDOWN_DAYS },
 };

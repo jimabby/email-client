@@ -76,15 +76,28 @@ draft migration, new controls, validation commands, and remaining audit findings
 - Instant local search across all accounts (`from:`, `subject:`,
   `has:attachment`, `is:unread`, `is:starred`, `"phrases"`), plus attachment search
 - Optional AI: draft assistance in 9 modes, smart replies, thread summaries,
-  priority inbox, task/date extraction, and inbox categories
+  translation into the reader's language, priority inbox, task/date
+  extraction, and inbox categories
+- Reader AI runs when you ask. Reply suggestions can appear by themselves for
+  accounts you opt in (Settings → AI privacy), never for encrypted mail, and
+  Hermes asks before any AI tool sends decrypted text to the provider
+- Encrypted mail you open is added to a private search index on that device
+  (desktop and phone), so search finds what the server can only see as
+  ciphertext
 - Inbox tabs (Primary, Social, Jobs, Promotions, Receipts) that you can correct:
   "Always sort this sender into…" applies to one address or a whole domain
 
 **Privacy and security**
 - **OpenPGP**: create or import a key per address, sign and encrypt outgoing
   mail as PGP/MIME, and read encrypted or signed mail (PGP/MIME and inline).
-  Correspondents' keys are imported by hand, from a key attachment, or from
-  their Autocrypt header; a changed key is flagged, never silently replaced.
+  Correspondents' keys are imported by hand, from a key attachment, from their
+  domain's key directory (WKD), or from the Autocrypt header of any message
+  they send — learned only when the receiving server confirmed the sender
+  (DMARC or aligned DKIM/SPF). A changed key is flagged, never silently
+  replaced. Inline OpenPGP with other text around the protected block is
+  marked as partly signed or encrypted, and that text is shown apart from it.
+  A compressed message that would expand past a size limit is refused rather
+  than opened.
   Encrypted mail hides its subject too (RFC 9788 header protection: the
   provider sees `[...]`), and a saved draft of an encrypted message is stored
   encrypted to your own key. Sender and recipients stay visible, as they must
@@ -106,7 +119,13 @@ draft migration, new controls, validation commands, and remaining audit findings
   removed
 - The API listens on loopback only unless you set an API token; DNS-rebinding
   attempts are refused
-- Links in mail open only as `http(s)` or `mailto`
+- Links in mail open only as `http(s)` or `mailto`, and a link whose text names
+  a different site, uses look-alike letters, or hides its host is confirmed
+  before it opens
+- Phone notifications can leave out sender and subject (always, while the app
+  lock is on)
+- A damaged settings file is set aside untouched and reported, never written
+  over
 
 ## Keyboard shortcuts
 

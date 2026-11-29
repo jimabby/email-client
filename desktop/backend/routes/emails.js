@@ -90,10 +90,30 @@ function forgetSnooze(emailId) {
 // endpoint. Strip them so ids and inline bytes never reach the client.
 function publicBody(body) {
   if (!body) return body;
+  // The Autocrypt header is a few KB of key material the backend learns
+  // from (see autocryptEvent); clients have no use for it.
+  const { autocrypt: _autocrypt, ...rest } = body;
   return {
-    ...body,
-    attachments: (body.attachments || []).map(({ attachmentId, inlineData, graphAttachmentId, ...rest }) => rest),
+    ...rest,
+    attachments: (body.attachments || []).map(({ attachmentId, inlineData, graphAttachmentId, ...meta }) => meta),
   };
+}
+
+/**
+ * Learn a correspondent's OpenPGP key from the Autocrypt header of a message
+ * being opened, as long as the receiving server vouched for its sender.
+ * Encrypted mail learns inside pgpService.open instead. This is what makes
+ * "Encrypt" available after someone's first ordinary message: Autocrypt keys
+ * used to be read only from mail that already looked encrypted.
+ */
+async function autocryptEvent(body) {
+  if (!body?.autocrypt) return null;
+  const sender = String(body.from || '').match(/<([^>]+)>/)?.[1] || String(body.from || '').trim();
+  try {
+    return await pgpService.learnFromAutocryptHeader(body.autocrypt, sender, { authentication: body.authentication });
+  } catch {
+    return null;
+  }
 }
 
 // Types a browser renders without any chance of executing script. Anything
@@ -181,17 +201,21 @@ async function openProtected(account, emailId, folder, body, { force = false } =
   if (!force && !pgpService.looksProtected(body)) return null;
   const raw = await rawSource(account, emailId, folder);
   if (!raw) return null;
-  const opened = await pgpService.open(raw, { from: body?.from, fallbackText: body?.text });
+  // The provider's sender verdict decides whether an Autocrypt key is learned.
+  const opened = await pgpService.open(raw, { from: body?.from, fallbackText: body?.text, authentication: body?.authentication });
   if (!opened) return null;
   rememberOpened(`${account.id}:${emailId}`, opened.attachments || []);
+  const { unprotectedText: _stale, ...rest } = body || {};
   return {
-    ...body,
+    ...rest,
     // The protected subject, when the encrypted part carries one (the
     // provider only ever saw "[...]").
     ...(typeof opened.subject === 'string' ? { subject: opened.subject } : {}),
     text: opened.text,
     html: opened.html,
     attachments: (opened.attachments || []).map(({ content, ...meta }) => ({ ...meta, content: null })),
+    // Partly protected inline mail: what sat outside the block, shown apart.
+    ...(opened.unprotectedText ? { unprotectedText: opened.unprotectedText } : {}),
     pgp: opened.pgp,
   };
 }
@@ -380,11 +404,28 @@ router.get('/snoozed', (req, res) => {
   res.json(store.getSnoozes());
 });
 
-// GET /api/emails/daily-report — one-shot: returns and clears the pending report
+// GET /api/emails/daily-report — the pending report, if any. Reading it no
+// longer clears it: that made it one-shot across every client, so whichever
+// device polled first (often a phone in a pocket) swallowed it and the desktop
+// never showed it. It stays until dismissed or until it is two days old.
+const REPORT_MAX_AGE_MS = 2 * 24 * 60 * 60 * 1000;
 router.get('/daily-report', (req, res) => {
   const report = store.getPendingReport();
-  if (report) store.clearPendingReport();
+  const madeAt = Date.parse(report?.createdAt || report?.date || '');
+  if (report && Number.isFinite(madeAt) && Date.now() - madeAt > REPORT_MAX_AGE_MS) {
+    store.clearPendingReport();
+    return res.json(null);
+  }
   res.json(report || null);
+});
+
+// POST /api/emails/daily-report/dismiss  Body: { date? } — the reader closed it.
+// The date guards against dismissing a newer report than the one on screen.
+router.post('/daily-report/dismiss', (req, res) => {
+  const report = store.getPendingReport();
+  const date = req.body?.date;
+  if (report && (!date || date === report.date)) store.clearPendingReport();
+  res.json({ success: true });
 });
 
 // ─── Outbox ─────────────────────────────────────────────────────────────────
@@ -562,7 +603,7 @@ router.post('/trigger-report', async (req, res) => {
 router.post('/devices', (req, res) => {
   try {
     const device = pushService.registerDevice({ ...req.body, accessDeviceId: req.auth?.deviceId });
-    res.json({ success: true, device: { platform: device.platform, accountIds: device.accountIds } });
+    res.json({ success: true, device: { platform: device.platform, accountIds: device.accountIds, privateContent: device.privateContent } });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -1237,7 +1278,12 @@ router.get('/:accountId/message/:emailId', async (req, res) => {
     let protectedBody = null;
     try { protectedBody = await openProtected(account, emailId, folder, clientBody); }
     catch (err) { console.warn('[pgp] Could not open message:', err.message); }
-    res.json(protectedBody || clientBody);
+    const response = protectedBody || clientBody;
+    if (!protectedBody) {
+      const keyEvent = await autocryptEvent(body);
+      if (keyEvent) response.keyEvent = keyEvent;
+    }
+    res.json(response);
   } catch (err) {
     console.error('Fetch email body error:', err);
     const cached = store.getEmailCache(`body:${account.id}:${emailId}:${folder}`);

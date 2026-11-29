@@ -1,5 +1,5 @@
 import { format, parseISO } from 'date-fns'
-import { readJson, writeJson } from '../../lib/storage'
+import { readPrivate, updatePrivate } from '../../lib/privateStorage'
 import { htmlToText } from '../../lib/emailHtml'
 
 export function formatFullDate(dateStr: string): string {
@@ -29,12 +29,14 @@ export function serverThreadId(email: { gmailId?: string; outlookId?: string; ui
 }
 
 // Smart replies were cached one localStorage key per message, which grew
-// without bound and could never be pruned. One bounded LRU map instead.
+// without bound and could never be pruned. One bounded LRU map instead, kept
+// in encrypted storage: the suggestions paraphrase the message they answer.
 export const SMART_REPLY_KEY = 'hermes-smart-replies'
 export const SMART_REPLY_LIMIT = 200
 
 export function readSmartReplyCache(): Record<string, string[]> {
-  return readJson<Record<string, string[]>>(SMART_REPLY_KEY, {})
+  const value = readPrivate<Record<string, string[]>>(SMART_REPLY_KEY, {})
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : {}
 }
 
 export function readSmartReplies(emailId: string): string[] | null {
@@ -43,11 +45,14 @@ export function readSmartReplies(emailId: string): string[] | null {
 }
 
 export function writeSmartReplies(emailId: string, replies: string[]) {
-  const cache = readSmartReplyCache()
-  cache[emailId] = replies
-  const keys = Object.keys(cache)
-  for (const stale of keys.slice(0, Math.max(0, keys.length - SMART_REPLY_LIMIT))) delete cache[stale]
-  writeJson(SMART_REPLY_KEY, cache)
+  updatePrivate<Record<string, string[]>>(SMART_REPLY_KEY, (current) => {
+    const cache = current && typeof current === 'object' && !Array.isArray(current) ? { ...current } : {}
+    delete cache[emailId]
+    cache[emailId] = replies
+    const keys = Object.keys(cache)
+    for (const stale of keys.slice(0, Math.max(0, keys.length - SMART_REPLY_LIMIT))) delete cache[stale]
+    return cache
+  }).catch(() => { /* a lost cache entry only costs a repeat request */ })
 }
 
 export const StarIcon = ({ filled }: { filled?: boolean }) => (

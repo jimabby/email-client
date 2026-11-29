@@ -47,6 +47,15 @@ async function writeSettings(settings: LockSettings) {
   await SecureStore.setItemAsync(SETTINGS_KEY, JSON.stringify(settings));
 }
 
+/**
+ * Whether the lock is switched on, read straight from storage without touching
+ * the lock's state (calling load() again would re-lock an unlocked app). Push
+ * registration uses it: a locked phone should not show mail on its lock screen.
+ */
+export async function appLockEnabled(): Promise<boolean> {
+  return (await readSettings()).enabled;
+}
+
 /** Can this device authenticate at all (biometrics or a passcode)? */
 export async function lockAvailable(): Promise<boolean> {
   try {

@@ -321,6 +321,27 @@ export function shortcutKey(e: KeyboardEvent): string {
   return e.key
 }
 
+/**
+ * Is a dialog, modal, or the composer in front of the mail? Single-key
+ * shortcuts act on the selected message, which is behind all of these.
+ *
+ * The composer floats beside a live list and reader, so it only blocks
+ * shortcuts while focus is outside them: someone who deliberately clicks back
+ * into the list can still move through it with j/k while a draft is open.
+ */
+export function overlayBlocksShortcuts(target: Element | null): boolean {
+  const s = useEmailStore.getState()
+  if (s.showAccountModal || s.showDraftsModal || s.showOutboxModal || s.showRulesModal
+    || s.showFollowupsModal || s.showScreenerModal || s.showDigestModal || s.showCommandPalette
+    || s.pendingReport) return true
+  if (document.querySelector('[role="dialog"], [aria-modal="true"], [data-hermes-shortcuts]')) return true
+  if (s.isComposeOpen) {
+    const inMail = !!(target && typeof target.closest === 'function' && target.closest('[data-region="list"], [data-region="reader"]'))
+    return !inMail
+  }
+  return false
+}
+
 function useKeyboardShortcuts() {
   const { openCompose, selectedEmail, isComposeOpen, showAccountModal, isChatOpen } = useEmailStore()
 
@@ -356,6 +377,18 @@ function useKeyboardShortcuts() {
 
       // Skip shortcuts when typing in inputs
       if (isInput) return
+
+      // Nor while something sits on top of the mail. The reader stays mounted
+      // behind every dialog and beside the floating composer, so a stray "d"
+      // after clicking a composer's header (focus falls to <body>) deleted the
+      // message being replied to, "e" archived it, and "r" replaced the draft.
+      // "?" still closes the shortcuts sheet it opened.
+      if (key === '?' && document.querySelector('[data-hermes-shortcuts]')) {
+        e.preventDefault()
+        window.dispatchEvent(new CustomEvent('hermes:toggle-shortcuts'))
+        return
+      }
+      if (overlayBlocksShortcuts(target)) return
 
       // Ctrl/Cmd+N — Compose
       if ((e.ctrlKey || e.metaKey) && key === 'n') {
@@ -573,7 +606,10 @@ export default function App() {
     // Poll until a report arrives (backend generates it async on startup)
     const checkReport = () => {
       emailsApi.getDailyReport().then(report => {
-        if (report) setPendingReport(report)
+        // The server keeps the report until it is dismissed, so one already
+        // closed here (or already on screen) must not be shown again.
+        const state = useEmailStore.getState()
+        if (report && !state.pendingReport && report.date !== state.dismissedReportDate) setPendingReport(report)
       }).catch(() => {})
     }
     checkReport()
@@ -594,6 +630,16 @@ export default function App() {
     const followupPoll = setInterval(refreshFollowups, 60_000)
 
     emailsApi.getMuted().then(setMutedThreads).catch(() => {})
+
+    // Saved data the backend could not read was moved aside, not deleted. Say
+    // so — an empty account list with no explanation looks like it was all lost.
+    accountsApi.storageStatus().then(({ setAside }) => {
+      if (setAside?.length) {
+        showNotification('error', t('Hermes could not read some saved data and kept it aside, untouched: {files}. Your accounts may need to be restored from it.', {
+          files: setAside.map(entry => entry.file).join(', '),
+        }), { timeoutMs: 0 })
+      }
+    }).catch(() => {})
 
     // Messages composed while the backend was unreachable are held in the
     // renderer and handed over as soon as it answers again.

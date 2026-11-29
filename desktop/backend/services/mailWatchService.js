@@ -5,6 +5,7 @@ const searchIndex = require('./searchIndexService');
 const notifications = require('./notificationService');
 const rules = require('./rulesService');
 const accountHealth = require('./accountHealth');
+const { isCursorExpired } = require('./syncCursor');
 
 const emitter = new EventEmitter();
 emitter.setMaxListeners(50); // Allow many SSE clients
@@ -30,9 +31,108 @@ function emitNewMail(accountId, payload = {}) {
 // matter how the arrival was detected.
 
 const syncProgress = new Map();
-const seenIds = new Map(); // accountId -> Set of message ids already handled
 const inFlight = new Map(); // accountId -> Promise, so bursts collapse
 const rerunRequested = new Set(); // accountIds that saw an arrival mid-check
+
+// ─── Incremental sync ───────────────────────────────────────────────────────
+// An arrival used to rescan the entire inbox: on a 20,000-message Gmail inbox
+// that was about 100,000 quota units, minutes of the per-user rate limit, for
+// every new message. Providers now report what changed since a cursor (see
+// services/syncCursor.js); a full scan runs only without a cursor, when one
+// expires, on request, and as a periodic reconciliation.
+const RECONCILE_MS = 12 * 60 * 60 * 1000;
+// Ids remembered for messages that have no usable receive time.
+const SEEN_LIMIT = 20000;
+// A receive time further ahead than this is not believed: one imported
+// message dated years from now would otherwise hold every arrival back.
+const FUTURE_SKEW_MS = 60 * 60 * 1000;
+
+function receivedMs(email) {
+  const at = Date.parse(email?.receivedAt || '');
+  return Number.isFinite(at) ? at : null;
+}
+
+/** Saved sync state without the bookkeeping clients have no use for. */
+function publicState(state) {
+  const { seen, seenIds, watermarkKeys, cursor, ...rest } = state || {};
+  return rest;
+}
+
+/** What the previous pass knew. Older builds saved only `seenIds`. */
+function markFrom(saved) {
+  return {
+    watermark: Number.isFinite(saved?.watermark) ? saved.watermark : null,
+    watermarkKeys: new Set(Array.isArray(saved?.watermarkKeys) ? saved.watermarkKeys : []),
+    seen: new Set(Array.isArray(saved?.seen) ? saved.seen : Array.isArray(saved?.seenIds) ? saved.seenIds : []),
+  };
+}
+
+/**
+ * The candidates that are arrivals.
+ *
+ * A message counts only if it was delivered after the newest one already
+ * handled — judged by the server's own receive time (Gmail internalDate, IMAP
+ * INTERNALDATE, Outlook receivedDateTime), never the sender's Date header. A
+ * message moved back into the inbox (Undo of an archive or delete, a screener
+ * "allow", a digest "release") keeps its original receive time, so it is not
+ * news. "Seen" used to mean "in the inbox at the last check", so each of those
+ * re-ran the rules, screener, digest, auto-reply, and a new-mail notification.
+ */
+function selectArrivals(candidates, mark, now = Date.now()) {
+  return candidates.filter((email) => {
+    if (mark.seen.has(email.id)) return false;
+    const at = receivedMs(email);
+    // No usable receive time, or no watermark yet: provider ids decide alone.
+    if (at === null || at > now + FUTURE_SKEW_MS || mark.watermark === null) return true;
+    if (at > mark.watermark) return true;
+    if (at < mark.watermark) return false;
+    // Delivered in the same instant as the newest message handled: new,
+    // unless it is that very message under a new id (a MOVE gives one).
+    return !mark.watermarkKeys.has(email.id) && !(email.messageId && mark.watermarkKeys.has(`mid:${email.messageId}`));
+  });
+}
+
+/** The state after handling `candidates`. A full scan sees the whole inbox, so it rebuilds the id list. */
+function advanceMark(mark, candidates, { full }, now = Date.now()) {
+  const ceiling = now + FUTURE_SKEW_MS;
+  let watermark = mark.watermark;
+  for (const email of candidates) {
+    const at = receivedMs(email);
+    if (at !== null && at <= ceiling && (watermark === null || at > watermark)) watermark = at;
+  }
+  const keys = new Set(watermark === mark.watermark ? mark.watermarkKeys : []);
+  const seen = full ? [] : [...mark.seen];
+  for (const email of candidates) {
+    const at = receivedMs(email);
+    if (at !== null && at === watermark) {
+      keys.add(email.id);
+      if (email.messageId) keys.add(`mid:${email.messageId}`);
+    }
+    if (at === null || at > ceiling) seen.push(email.id);
+  }
+  // Most recent last; the bound drops the oldest.
+  const unique = [...new Set(seen.reverse())].reverse().slice(-SEEN_LIMIT);
+  return { watermark, watermarkKeys: [...keys].slice(-500), seen: unique };
+}
+
+/** Every message in the inbox, page by page. */
+async function scanInbox(service, account, onProgress) {
+  let token = null;
+  const tokens = new Set();
+  const ids = new Set();
+  const emails = [];
+  do {
+    const result = await service.fetchEmails(account, 'INBOX', 100, token);
+    for (const email of result?.emails || []) if (!ids.has(email.id)) { ids.add(email.id); emails.push(email); }
+    onProgress(emails.length);
+    token = result?.nextToken || null;
+    // Scan to exhaustion: message Date headers are not trustworthy cursors.
+    if (token && tokens.has(String(token))) throw new Error('Provider repeated a page token; synchronization is incomplete');
+    tokens.add(String(token));
+    if (tokens.size > 1000) throw new Error('Synchronization exceeded 100,000 messages; narrow the mailbox and retry');
+  } while (token);
+  return emails;
+}
 
 /** Where "archive" sends mail for this account: its Archive or All Mail folder. */
 async function archiveFolderFor(account) {
@@ -81,28 +181,44 @@ function handleNewMail(accountId, meta = {}) {
 
     const saved = store.getSyncState(accountId);
     const startedAt = new Date().toISOString();
-    syncProgress.set(accountId, { ...saved, syncing: true, scanned: 0, error: null });
-    let emails = [];
+    syncProgress.set(accountId, { ...publicState(saved), syncing: true, scanned: 0, error: null });
+    const service = getService(account.type);
+    const mark = markFrom(saved);
+    let emails = null;
+    let cursor = saved?.cursor || null;
+    let full = false;
+    let scanned = 0;
     try {
-      const service = getService(account.type);
-      let token = null;
-      const tokens = new Set();
-      const ids = new Set();
-      do {
-        const result = await service.fetchEmails(account, 'INBOX', 100, token);
-        const page = result?.emails || [];
-        for (const email of page) if (!ids.has(email.id)) { ids.add(email.id); emails.push(email); }
-        syncProgress.set(accountId, { ...saved, syncing: true, scanned: emails.length, error: null });
-        token = result?.nextToken || null;
-        // Scan to exhaustion: message Date headers are not trustworthy cursors.
-        // Persisted provider ids keep completed arrivals from running twice.
-        if (token && tokens.has(String(token))) throw new Error('Provider repeated a page token; synchronization is incomplete');
-        tokens.add(String(token));
-        if (tokens.size > 1000) throw new Error('Synchronization exceeded 100,000 messages; narrow the mailbox and retry');
-      } while (token);
+      const reconcileDue = !saved?.lastFullScanAt || Date.now() - Date.parse(saved.lastFullScanAt) > RECONCILE_MS;
+      if (saved && cursor && !reconcileDue && meta.source !== 'manual-recovery' && typeof service.inboxChangesSince === 'function') {
+        try {
+          const changes = await service.inboxChangesSince(account, cursor, { watermark: mark.watermark });
+          emails = changes?.emails || [];
+          cursor = changes?.cursor || cursor;
+        } catch (err) {
+          // An aged-out history id, a new UIDVALIDITY, a flood of changes:
+          // a full scan settles it. Anything else is a real failure.
+          if (!isCursorExpired(err)) throw err;
+          emails = null;
+        }
+      }
+      if (!emails) {
+        full = true;
+        // Taken before the scan, so whatever lands during it is picked up by
+        // the next pass; the arrival rules drop the overlap.
+        cursor = null;
+        if (typeof service.syncCursor === 'function') {
+          try { cursor = await service.syncCursor(account); } catch { cursor = null; }
+        }
+        emails = await scanInbox(service, account, (count) => {
+          scanned = count;
+          syncProgress.set(accountId, { ...publicState(saved), syncing: true, scanned: count, error: null });
+        });
+      }
+      scanned = emails.length;
       accountHealth.noteSuccess(accountId);
     } catch (err) {
-      syncProgress.set(accountId, { ...saved, syncing: false, scanned: emails.length, error: err.message, incomplete: true });
+      syncProgress.set(accountId, { ...publicState(saved), syncing: false, scanned, error: err.message, incomplete: true });
       accountHealth.noteFailure(accountId, err);
       console.warn(`[watch] Could not fetch new mail for ${account.email}: ${err.message}`);
       emitNewMail(accountId, meta);
@@ -112,12 +228,10 @@ function handleNewMail(accountId, meta = {}) {
     // Always index — cheap, and keeps search fresh even for already-seen mail.
     searchIndex.indexSummaries(emails);
 
-    let known = seenIds.get(accountId) || (saved ? new Set(saved.seenIds || []) : null);
-    const isFirstPass = !known;
-    if (!known) { known = new Set(); seenIds.set(accountId, known); }
-
-    const fresh = emails.filter(e => !known.has(e.id));
-    const nextKnown = new Set(emails.map(email => email.id));
+    // On the very first pass everything looks new; that is a cold start, not
+    // an arrival (see below).
+    const isFirstPass = !saved;
+    const fresh = isFirstPass ? emails : selectArrivals(emails, mark);
 
     // On the very first pass everything looks new; that's a cold start, not an
     // arrival, so don't fire notifications or rules for the whole inbox.
@@ -180,11 +294,21 @@ function handleNewMail(accountId, meta = {}) {
       try { notifications.notifyNewMail(accountId, notable); } catch { /* best effort */ }
     }
 
-    const completed = { lastSuccessAt: new Date().toISOString(), lastStartedAt: startedAt,
-      seenIds: Array.from(nextKnown), scanned: emails.length, incomplete: false, error: null };
-    try { store.setSyncState(accountId, completed); seenIds.set(accountId, nextKnown); }
-    catch (error) { syncProgress.set(accountId, { ...saved, syncing: false, scanned: emails.length, incomplete: true, error: 'Could not save synchronization checkpoint: ' + error.message }); throw error; }
-    syncProgress.set(accountId, { ...completed, syncing: false });
+    const now = new Date().toISOString();
+    const completed = {
+      lastSuccessAt: now,
+      lastStartedAt: startedAt,
+      lastFullScanAt: full ? now : (saved?.lastFullScanAt || null),
+      mode: full ? 'full' : 'incremental',
+      cursor,
+      ...advanceMark(mark, emails, { full }),
+      scanned: emails.length,
+      incomplete: false,
+      error: null,
+    };
+    try { store.setSyncState(accountId, completed); }
+    catch (error) { syncProgress.set(accountId, { ...publicState(saved), syncing: false, scanned: emails.length, incomplete: true, error: 'Could not save synchronization checkpoint: ' + error.message }); throw error; }
+    syncProgress.set(accountId, { ...publicState(completed), syncing: false });
     refreshBadge().catch(() => {});
     emitNewMail(accountId, { ...meta, count: fresh.length });
     return fresh;
@@ -453,7 +577,6 @@ function watchAll() {
 
 async function stopWatch(accountId) {
   const watcher = watchers.get(accountId);
-  seenIds.delete(accountId);
   rerunRequested.delete(accountId);
   invalidateCounts();
   if (!watcher) return;
@@ -467,12 +590,17 @@ function subscribe(listener) {
 }
 
 module.exports = {
-  _internals: { startApiPollWatcher },
-  syncStatus: () => store.getAccounts().map(account => {
-    const { seenIds, ...status } = syncProgress.get(account.id) || store.getSyncState(account.id) || {};
-    return { accountId: account.id, email: account.email, ...status, indexedMessages: Array.from(searchIndex.allDocuments()).filter(d => d.accountId === account.id).length,
-      indexScope: 'Inbox summaries and message bodies opened in Hermes' };
-  }),
+  _internals: { startApiPollWatcher, selectArrivals, advanceMark, markFrom, RECONCILE_MS },
+  syncStatus: () => {
+    // One pass over the index for every account, not one per account.
+    const indexed = new Map();
+    for (const doc of searchIndex.allDocuments()) indexed.set(doc.accountId, (indexed.get(doc.accountId) || 0) + 1);
+    return store.getAccounts().map(account => {
+      const status = publicState(syncProgress.get(account.id) || store.getSyncState(account.id) || {});
+      return { accountId: account.id, email: account.email, ...status, indexedMessages: indexed.get(account.id) || 0,
+        indexScope: 'Inbox summaries and message bodies opened in Hermes' };
+    });
+  },
   ensureWatch,
   watchAll,
   stopWatch,

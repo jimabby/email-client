@@ -15,6 +15,8 @@ export interface ArchivedOriginal {
   originFolder: string
 }
 
+export interface DailyReport { subject: string; html: string; text: string; date?: string }
+
 export type ThemePreference = 'system' | 'light' | 'dark'
 export type ResolvedTheme = 'light' | 'dark'
 
@@ -159,9 +161,11 @@ interface EmailStore {
   setActiveCategory: (category: EmailCategory) => void
 
   // Daily report
-  pendingReport: { subject: string; html: string; text: string } | null
-  setPendingReport: (report: { subject: string; html: string; text: string } | null) => void
+  pendingReport: DailyReport | null
+  setPendingReport: (report: DailyReport | null) => void
   clearPendingReport: () => void
+  /** The report the reader closed, so the poll does not bring it straight back. */
+  dismissedReportDate: string | null
 
   // Signature (localStorage-persisted) — per-account + global fallback
   signature: string
@@ -451,8 +455,9 @@ export const useEmailStore = create<EmailStore>((set, get) => ({
 
   // Daily report
   pendingReport: null,
+  dismissedReportDate: null,
   setPendingReport: (report) => set({ pendingReport: report }),
-  clearPendingReport: () => set({ pendingReport: null }),
+  clearPendingReport: () => set((s) => ({ pendingReport: null, dismissedReportDate: s.pendingReport?.date ?? s.dismissedReportDate })),
 
   // Signature — persisted in localStorage (global + per-account).
   // Stored as a raw string, not JSON, so existing signatures keep working.
@@ -485,8 +490,9 @@ export const useEmailStore = create<EmailStore>((set, get) => ({
     return s.accountSignatures[accountId] || s.signature
   },
 
-  // Contacts autocomplete — persisted in localStorage
-  contacts: readJson<string[]>('hermes-contacts', []),
+  // Contacts autocomplete — kept in encrypted storage (they are people the
+  // user writes to). Loaded by PrivateStorageGate once its key is ready.
+  contacts: [],
   addContacts: (addresses) => set((s) => {
     const normalized = addresses
       .map(a => a.trim())
@@ -515,7 +521,8 @@ export const useEmailStore = create<EmailStore>((set, get) => ({
     }
 
     const merged = next.slice(0, 200)
-    writeJson('hermes-contacts', merged)
+    // Autocomplete is a convenience: a failed write must never break sending.
+    updatePrivate<string[]>('hermes-contacts', () => merged).catch(() => {})
     return { contacts: merged }
   }),
 

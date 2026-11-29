@@ -61,7 +61,7 @@ function postJson(path, body) {
  * Devices are keyed by token, so re-registering the same install (which Expo
  * does on every launch) updates rather than duplicates.
  */
-function registerDevice({ token, platform, accountIds, accessDeviceId }) {
+function registerDevice({ token, platform, accountIds, accessDeviceId, privateContent, language }) {
   if (!isExpoPushToken(token)) throw new Error('Not a valid Expo push token');
   return store.saveDevice({
     token: token.trim(),
@@ -69,8 +69,38 @@ function registerDevice({ token, platform, accountIds, accessDeviceId }) {
     platform: platform === 'ios' || platform === 'android' ? platform : 'unknown',
     // An empty list means "every account", which is what a fresh install wants.
     accountIds: Array.isArray(accountIds) ? accountIds.slice(0, 20) : [],
+    // Sender and subject replaced by a generic line (see send). The phone
+    // turns this on itself while its app lock is on.
+    privateContent: privateContent === true,
+    // The generic line is written here, before the OS shows it, so it is
+    // worded in the phone's language.
+    language: GENERIC_TEXT[language] ? language : 'en',
     registeredAt: new Date().toISOString(),
   });
+}
+
+// What a device that hides message content is shown instead. A notification's
+// title and body pass through Expo's service and Apple's or Google's push
+// network, and appear on the lock screen; these say only that something came.
+const GENERIC_TEXT = {
+  en: {
+    one: 'New message',
+    many: (n) => `${n} new messages`,
+    snooze: 'A snoozed message is back',
+    followup: 'A follow-up reminder is due',
+  },
+  zh: {
+    one: '新邮件',
+    many: (n) => `${n} 封新邮件`,
+    snooze: '一封延后的邮件回来了',
+    followup: '有一条跟进提醒到期了',
+  },
+};
+
+function genericFor(device, kind, count) {
+  const text = GENERIC_TEXT[device.language] || GENERIC_TEXT.en;
+  const body = kind === 'many' ? text.many(count) : text[kind] || text.one;
+  return { title: 'Hermes', body };
 }
 
 function unregisterDevice(token) {
@@ -94,7 +124,7 @@ function targetsFor(accountId) {
  * DeviceNotRegistered error per-message; leaving those in the store means every
  * future send carries dead weight and the error is re-reported forever.
  */
-async function send(accountId, { title, body, data }) {
+async function send(accountId, { title, body, data, kind = 'one', count = 1 }) {
   const devices = targetsFor(accountId);
   if (!devices.length) return { sent: 0, pruned: 0 };
 
@@ -103,16 +133,20 @@ async function send(accountId, { title, body, data }) {
 
   for (let i = 0; i < devices.length; i += CHUNK) {
     const batch = devices.slice(i, i + CHUNK);
-    const messages = batch.map(device => ({
-      to: device.token,
-      title: String(title || 'Hermes').slice(0, 120),
-      body: String(body || '').slice(0, 300),
-      sound: 'default',
-      // Opening the notification should land on the exact message.
-      data: data || {},
-      priority: 'high',
-      channelId: 'new-mail',
-    }));
+    const messages = batch.map(device => {
+      const content = device.privateContent ? genericFor(device, kind, count) : { title, body };
+      return {
+        to: device.token,
+        title: String(content.title || 'Hermes').slice(0, 120),
+        body: String(content.body || '').slice(0, 300),
+        sound: 'default',
+        // Opening the notification should land on the exact message. Ids
+        // only: they name a message without saying anything about it.
+        data: data || {},
+        priority: 'high',
+        channelId: 'new-mail',
+      };
+    });
 
     let response;
     try {
@@ -153,6 +187,7 @@ async function notifyNewMail(accountId, emails = []) {
       title: senderName(email.from),
       body: email.subject || '(no subject)',
       data: { accountId, emailId: email.id, folder: email.folder || 'INBOX' },
+      kind: 'one',
     });
   }
 
@@ -161,6 +196,8 @@ async function notifyNewMail(accountId, emails = []) {
     body: unread.slice(0, 3).map(e => senderName(e.from)).join(', ')
       + (unread.length > 3 ? `, and ${unread.length - 3} more` : ''),
     data: { accountId, folder: 'INBOX' },
+    kind: 'many',
+    count: unread.length,
   });
 }
 
@@ -170,6 +207,7 @@ async function notifySnoozeWake(accountId, email, { folder } = {}) {
     title: senderName(email?.from),
     body: email?.subject || '(no subject)',
     data: { accountId, emailId: email?.id, folder: folder || 'INBOX', reason: 'snooze' },
+    kind: 'snooze',
   });
 }
 
@@ -180,6 +218,7 @@ async function notifyFollowup(followup) {
     title: `No reply from ${senderName(recipient) || 'your recipient'}`,
     body: followup.subject || '(no subject)',
     data: { accountId: followup.accountId, reason: 'followup', followupId: followup.id },
+    kind: 'followup',
   });
 }
 

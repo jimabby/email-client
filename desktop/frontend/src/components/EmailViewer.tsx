@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useEmailStore } from '../store/emailStore'
 import { confirmDialog, choiceDialog } from './DialogHost'
-import { aiApi, digestApi, emailsApi } from '../api/client'
+import { aiApi, digestApi, emailsApi, type AiPrivacy, type Translation } from '../api/client'
 import { PgpBadge } from './PgpBadge'
 import { AttachmentList } from './viewer/AttachmentList'
-import { PgpNotices } from './viewer/PgpNotices'
+import { PgpNotices, KeyEventNotice } from './viewer/PgpNotices'
+import { rememberDecrypted, forgetIndexed } from '../lib/privateIndex'
 import { MoreMenu } from './viewer/MoreMenu'
 import { Avatar, bareAddress } from './Avatar'
 import { sanitizeEmailHtml, findUnsubscribeUrl, escapeHtml, totalBlocked } from '../lib/emailHtml'
@@ -13,8 +14,17 @@ import { InviteCard } from './InviteCard'
 import { SenderBadge } from './SenderBadge'
 import type { DraftAttachment, EmailCategory } from '../types/email'
 import { EMAIL_CATEGORIES } from '../types/email'
-import { useT } from '../lib/i18n'
+import { useT, useLanguageStore } from '../lib/i18n'
 import { formatFullDate, normalizeSubject, stripHtml, serverThreadId, readSmartReplies, writeSmartReplies, StarIcon } from './viewer/readerParts'
+
+// What the reader's Translate action offers. Codes match the backend's list.
+const TRANSLATE_LANGUAGES: { code: string; label: string }[] = [
+  { code: 'en', label: 'English' }, { code: 'zh', label: '简体中文' }, { code: 'ja', label: '日本語' },
+  { code: 'ko', label: '한국어' }, { code: 'es', label: 'Español' }, { code: 'fr', label: 'Français' },
+  { code: 'de', label: 'Deutsch' },
+]
+
+const PROVIDER_NAMES: Record<string, string> = { claude: 'Claude', openai: 'OpenAI', gemini: 'Gemini' }
 
 export function EmailViewer() {
   const {
@@ -36,8 +46,15 @@ export function EmailViewer() {
   const [showRemoteImages, setShowRemoteImages] = useState(false)
   const [conversationBodies, setConversationBodies] = useState<Array<{ email: typeof selectedEmail; body: NonNullable<typeof selectedEmailBody> }>>([])
   const [smartReplies, setSmartReplies] = useState<string[]>([])
+  const [repliesLoading, setRepliesLoading] = useState(false)
   const [actions, setActions] = useState<{ title: string; kind: 'task' | 'calendar'; date?: string; details?: string }[]>([])
   const [actionsLoading, setActionsLoading] = useState(false)
+  const [translation, setTranslation] = useState<Translation | null>(null)
+  const [translating, setTranslating] = useState(false)
+  const [aiPrivacy, setAiPrivacy] = useState<AiPrivacy | null>(null)
+  const aiConfigured = useEmailStore(s => s.aiConfigured)
+  const aiProvider = useEmailStore(s => s.aiProvider)
+  const uiLanguage = useLanguageStore(s => s.language)
 
   useEffect(() => {
     setShowMoreMenu(false)
@@ -48,7 +65,20 @@ export function EmailViewer() {
     setSummaryLoading(false)
     setShowRemoteImages(false)
     setActions([])
+    setTranslation(null)
+    setRepliesLoading(false)
   }, [selectedEmail?.id])
+
+  // Which reader features may run without being asked, per account.
+  useEffect(() => {
+    let cancelled = false
+    // An unchanged answer keeps the same object, so the reply-suggestion
+    // effect below does not run (and send) a second time.
+    aiApi.privacy()
+      .then(p => { if (!cancelled) setAiPrivacy(prev => (JSON.stringify(prev) === JSON.stringify(p) ? prev : p)) })
+      .catch(() => { if (!cancelled) setAiPrivacy(null) })
+    return () => { cancelled = true }
+  }, [selectedEmail?.accountId])
 
   // Keyed on the message id only. Depending on `emails` re-ran this on every
   // background inbox refresh, re-fetching the whole conversation and firing a
@@ -66,7 +96,7 @@ export function EmailViewer() {
   }, [emails, selectedEmail?.id])
 
   useEffect(() => {
-    if (!selectedEmail || !selectedEmailBody) { setConversationBodies([]); setSmartReplies([]); return }
+    if (!selectedEmail || !selectedEmailBody) { setConversationBodies([]); return }
     let cancelled = false
 
     const providerThread = serverThreadId(selectedEmail)
@@ -87,29 +117,49 @@ export function EmailViewer() {
       .then(items => { if (!cancelled) setConversationBodies(items) })
       .catch(() => { if (!cancelled) setConversationBodies([]) })
 
-    const cached = readSmartReplies(selectedEmail.id)
-    if (cached) {
-      setSmartReplies(cached)
-    } else {
-      aiApi.smartReplies({
-        from: selectedEmail.from,
-        subject: selectedEmail.subject,
-        body: selectedEmailBody.text || stripHtml(selectedEmailBody.html || ''),
-      })
-        .then((result) => {
-          if (cancelled) return
-          // A response without a `replies` array (an older or misbehaving
-          // backend, a proxy page) used to set undefined here and crash the
-          // whole reader on `.length`.
-          const replies = Array.isArray(result?.replies) ? result.replies.filter((r): r is string => typeof r === 'string') : []
-          setSmartReplies(replies)
-          if (replies.length) writeSmartReplies(selectedEmail.id, replies)
-        })
-        .catch(() => {})
-    }
-
     return () => { cancelled = true }
   }, [selectedEmail?.id, selectedEmailBody, conversationCandidates])
+
+  // A message the backend decrypted goes into this computer's private index,
+  // so a later search finds what the server's index (ciphertext) cannot.
+  useEffect(() => {
+    if (!selectedEmail || !selectedEmailBody?.pgp?.encrypted || !selectedEmailBody.pgp.decrypted) return
+    rememberDecrypted(selectedEmail, selectedEmailBody).catch(() => {})
+  }, [selectedEmail?.id, selectedEmailBody])
+
+  // Reply suggestions. Opening a message used to send its body to the AI
+  // provider every time, decrypted OpenPGP mail included. Now they appear on
+  // their own only for accounts opted in under AI privacy, never for
+  // encrypted mail; otherwise the reader asks with a button.
+  useEffect(() => {
+    if (!selectedEmail || !selectedEmailBody) { setSmartReplies([]); return }
+    let cancelled = false
+    const cached = readSmartReplies(selectedEmail.id)
+    if (cached) { setSmartReplies(cached); return }
+    setSmartReplies([])
+    const encrypted = !!selectedEmailBody.pgp?.encrypted
+    const optedIn = !!aiPrivacy && !aiPrivacy.localOnly && aiPrivacy.automaticReaderAccounts.includes(selectedEmail.accountId)
+    if (!aiConfigured || !optedIn || encrypted) return
+    aiApi.smartReplies({
+      from: selectedEmail.from,
+      subject: selectedEmail.subject,
+      body: selectedEmailBody.text || stripHtml(selectedEmailBody.html || ''),
+      automatic: true,
+      accountId: selectedEmail.accountId,
+      encrypted: false,
+    })
+      .then((result) => {
+        if (cancelled) return
+        // A response without a `replies` array (an older or misbehaving
+        // backend, a proxy page) used to set undefined here and crash the
+        // whole reader on `.length`.
+        const replies = Array.isArray(result?.replies) ? result.replies.filter((r): r is string => typeof r === 'string') : []
+        setSmartReplies(replies)
+        if (replies.length) writeSmartReplies(selectedEmail.id, replies)
+      })
+      .catch(() => {})
+    return () => { cancelled = true }
+  }, [selectedEmail?.id, selectedEmailBody, aiPrivacy, aiConfigured])
 
   // An encrypted message's real subject travels inside the encrypted part
   // (RFC 9788); the provider, and so the list, only ever saw "[...]". Once the
@@ -256,6 +306,9 @@ export function EmailViewer() {
     try {
       const { undoId } = await emailsApi.delete(accountId, id, folder)
       removeEmail(id)
+      // A deleted message's decrypted copy leaves this computer's index too.
+      // An Undo re-indexes it the next time it is opened.
+      forgetIndexed(accountId, id).catch(() => {})
       if (!undoId) {
         showNotification('success', t('Email deleted'))
         return
@@ -676,15 +729,18 @@ export function EmailViewer() {
         .sort((a, b) => Date.parse(b.date) - Date.parse(a.date))
         .slice(0, 8)
 
-      const messages = await Promise.all(threadEmails.map(async (e) => {
+      const fetched = await Promise.all(threadEmails.map(async (e) => {
         try {
           const b = await emailsApi.getBody(e.accountId, e.id, e.folder)
           const bodyText = b.text || (b.html ? stripHtml(b.html) : '') || e.subject || ''
-          return { from: b.from || e.from, date: b.date || e.date, body: bodyText }
+          return { from: b.from || e.from, date: b.date || e.date, body: bodyText, encrypted: !!b.pgp?.encrypted }
         } catch {
-          return { from: e.from, date: e.date, body: e.subject || '' }
+          return { from: e.from, date: e.date, body: e.subject || '', encrypted: false }
         }
       }))
+      // Decrypted mail leaves the encryption the moment it reaches a provider.
+      if (fetched.some(m => m.encrypted) && !(await confirmEncryptedAi(t('Summarising this conversation'), true))) return
+      const messages = fetched.map(({ encrypted: _encrypted, ...message }) => message)
 
       const result = await aiApi.summarizeThread({ subject: selectedEmail.subject, messages })
       setThreadSummary(result)
@@ -699,11 +755,78 @@ export function EmailViewer() {
 
   const handleExtractActions = async () => {
     if (!body) return
+    if (!(await confirmEncryptedAi(t('Finding tasks and dates')))) return
     setActionsLoading(true)
     try { setActions((await aiApi.extractActions({ subject: body.subject, body: body.text || stripHtml(body.html || '') })).actions) }
     catch { showNotification('error', t('Failed to extract actions')) }
     finally { setActionsLoading(false) }
   }
+
+  /**
+   * Ask before decrypted text leaves for the AI provider. Encrypted mail was
+   * sent so that only the people on it could read it; a reader tool would
+   * hand it to a third party in plaintext. `force` asks even when this message
+   * is not encrypted (a conversation where an earlier one was).
+   */
+  const confirmEncryptedAi = async (action: string, force = false): Promise<boolean> => {
+    if (!force && !body?.pgp?.encrypted) return true
+    return confirmDialog({
+      title: t('Send decrypted mail to the AI provider?'),
+      body: t('This conversation includes a message that was sent to you encrypted. {action} sends its decrypted text to {provider}, outside the encryption.', {
+        action,
+        provider: (aiProvider && PROVIDER_NAMES[aiProvider]) || t('your AI provider'),
+      }),
+      confirmLabel: t('Send to AI'),
+      danger: true,
+    })
+  }
+
+  const handleSuggestReplies = async () => {
+    if (!body || !selectedEmail) return
+    const encrypted = !!body.pgp?.encrypted
+    if (!(await confirmEncryptedAi(t('Suggesting replies')))) return
+    const forId = selectedEmail.id
+    setRepliesLoading(true)
+    try {
+      const result = await aiApi.smartReplies({
+        from: selectedEmail.from,
+        subject: selectedEmail.subject,
+        body: body.text || stripHtml(body.html || ''),
+        accountId: selectedEmail.accountId,
+        encrypted,
+      })
+      if (useEmailStore.getState().selectedEmail?.id !== forId) return
+      const replies = Array.isArray(result?.replies) ? result.replies.filter((r): r is string => typeof r === 'string') : []
+      setSmartReplies(replies)
+      // Suggestions for an encrypted message are never written to disk.
+      if (replies.length && !encrypted) writeSmartReplies(forId, replies)
+      if (!replies.length) showNotification('error', t('No reply suggestions came back. Try again in a moment.'))
+    } catch (err) {
+      showNotification('error', err instanceof Error ? err.message : t('Could not suggest replies'))
+    } finally {
+      setRepliesLoading(false)
+    }
+  }
+
+  /** Translate the open message; `consented` skips asking again for the same one. */
+  const handleTranslate = async (target: string = uiLanguage, consented = false) => {
+    if (!body || !selectedEmail) return
+    const text = body.text || stripHtml(body.html || '')
+    if (!text.trim()) { showNotification('error', t('There is no text to translate')); return }
+    if (!consented && !(await confirmEncryptedAi(t('Translating')))) return
+    const forId = selectedEmail.id
+    setTranslating(true)
+    try {
+      const result = await aiApi.translate({ subject: selectedEmail.subject, text, target })
+      if (useEmailStore.getState().selectedEmail?.id === forId) setTranslation(result)
+    } catch (err) {
+      showNotification('error', err instanceof Error ? err.message : t('Could not translate this message'))
+    } finally {
+      setTranslating(false)
+    }
+  }
+
+  const canUseAi = aiConfigured && !!aiPrivacy && !aiPrivacy.localOnly
 
   const sanitized = body?.html ? sanitizeEmailHtml(body.html, showRemoteImages) : null
   const sanitizedHtml = sanitized?.html || null
@@ -762,7 +885,7 @@ export function EmailViewer() {
   }
 
   return (
-    <div className="flex flex-col h-full">
+    <div className="flex flex-col h-full" data-region="reader">
       {/* Toolbar
           Reply / Reply All / Forward earn their labels — they are what this
           pane is for. Everything rare or destructive lives behind "More", so a
@@ -889,8 +1012,9 @@ export function EmailViewer() {
               unsubscribeLink={unsubscribeLink}
               summaryLoading={summaryLoading}
               actionsLoading={actionsLoading}
+              translating={translating}
               onClose={() => setShowMoreMenu(false)}
-              handlers={{ handleBlock, handleDigestSender, handleExtractActions, handleFollowUpLater, handleMarkUnread, handlePrint, handleSortSender, handleSpam, handleSummarizeThread, handleToggleMute, handleUnsubscribe }}
+              handlers={{ handleBlock, handleDigestSender, handleExtractActions, handleFollowUpLater, handleMarkUnread, handlePrint, handleSortSender, handleSpam, handleSummarizeThread, handleToggleMute, handleUnsubscribe, handleTranslate: () => handleTranslate() }}
             />
           )}
         </div>
@@ -922,6 +1046,7 @@ export function EmailViewer() {
       {/* Body */}
       <div className="flex-1 overflow-y-auto px-7 py-6" onClick={() => { setShowMoveMenu(false); setShowSnoozeMenu(false); setShowMoreMenu(false) }}>
         {body?.pgp && <PgpNotices email={selectedEmail} pgp={body.pgp} />}
+        {body?.keyEvent && <KeyEventNotice event={body.keyEvent} />}
         {sanitized && totalBlocked(sanitized.blocked) ? (
           <div className="mb-5 flex items-center justify-between gap-3 rounded-xl bg-accent/12 px-3.5 py-2.5 text-[12.5px] text-ink-2">
             <span>{blockedSummary}</span>
@@ -981,6 +1106,29 @@ export function EmailViewer() {
           <div className="mb-5 text-xs text-danger ">{summaryError}</div>
         )}
 
+        {translation && (
+          <div className="mb-5 rounded-xl border border-ai/25 bg-ai/8 p-4" data-testid="translation">
+            <div className="flex items-center justify-between gap-3 mb-2">
+              <div className="text-[11px] font-semibold text-ai uppercase tracking-[0.07em]">{t('Translated by AI')}</div>
+              <div className="flex items-center gap-2">
+                <select
+                  aria-label={t('Translate to')}
+                  className="field text-[12px] py-1"
+                  value={translation.target}
+                  disabled={translating}
+                  onChange={e => handleTranslate(e.target.value, true)}
+                >
+                  {TRANSLATE_LANGUAGES.map(language => <option key={language.code} value={language.code}>{language.label}</option>)}
+                </select>
+                <button className="text-[12px] text-info hover:underline" onClick={() => setTranslation(null)}>{t('Hide translation')}</button>
+              </div>
+            </div>
+            {translation.subject && <div className="text-[14px] font-semibold text-ink mb-2">{translation.subject}</div>}
+            <div className="text-[13.5px] text-ink whitespace-pre-wrap leading-relaxed">{translation.text}</div>
+            {translation.truncated && <div className="mt-2 text-[11.5px] text-ink-3">{t('Only the first part of this long message was translated.')}</div>}
+          </div>
+        )}
+
         {body?.calendarInvite && (
           <div className="mb-5">
             <InviteCard invite={body.calendarInvite} email={selectedEmail} />
@@ -995,13 +1143,36 @@ export function EmailViewer() {
           <p className="text-ink-3 italic text-sm">{t('No content')}</p>
         )}
 
+        {/* Partly protected inline OpenPGP: whatever sat outside the signed
+            or encrypted block, kept apart so the badge above cannot appear to
+            vouch for it. */}
+        {body?.pgp?.partial && body.unprotectedText && (
+          <details className="mt-5 rounded-xl border border-danger/30 bg-danger/6 overflow-hidden" data-testid="unprotected-text">
+            <summary className="cursor-pointer px-3.5 py-2.5 text-[12.5px] text-danger font-medium">
+              {body.pgp.encrypted ? t('Text that was not encrypted') : t('Text that is not covered by the signature')}
+            </summary>
+            <pre className="border-t border-danger/20 px-3.5 py-3 whitespace-pre-wrap font-sans text-[13px] text-ink-2 leading-relaxed">{body.unprotectedText}</pre>
+          </details>
+        )}
+
         {body?.attachments && body.attachments.length > 0 && (
           <AttachmentList key={selectedEmail.id} email={selectedEmail} body={body} />
         )}
-        {smartReplies.length > 0 && (
+        {(smartReplies.length > 0 || (canUseAi && body)) && (
           <div className="mt-6 border-t border-line pt-4">
             <div className="text-[11px] font-semibold uppercase tracking-[0.07em] text-ink-3 mb-2.5">{t('Smart reply')}</div>
-            <div className="flex flex-wrap gap-2">{smartReplies.map(reply => <button key={reply} onClick={() => handleSmartReply(reply)} className="rounded-full border border-ai/40 px-3.5 py-1.5 text-[12.5px] text-ai hover:bg-ai/12 transition-colors active:scale-95">{reply}</button>)}</div>
+            {smartReplies.length > 0 ? (
+              <div className="flex flex-wrap gap-2">{smartReplies.map(reply => <button key={reply} onClick={() => handleSmartReply(reply)} className="rounded-full border border-ai/40 px-3.5 py-1.5 text-[12.5px] text-ai hover:bg-ai/12 transition-colors active:scale-95">{reply}</button>)}</div>
+            ) : (
+              <button
+                data-action="suggest-replies"
+                onClick={handleSuggestReplies}
+                disabled={repliesLoading}
+                className="rounded-full border border-ai/40 px-3.5 py-1.5 text-[12.5px] text-ai hover:bg-ai/12 transition-colors disabled:opacity-50"
+              >
+                {repliesLoading ? t('Suggesting…') : t('Suggest replies')}
+              </button>
+            )}
           </div>
         )}
       </div>

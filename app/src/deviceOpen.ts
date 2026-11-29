@@ -21,13 +21,15 @@ export async function openWithDeviceKey(accountId: string, emailId: string, fold
     if (err instanceof DeviceKeyLockedError) return { locked: true };
     throw err;
   }
+  const { unprotectedText: _stale, ...rest } = body;
   return {
     body: {
-      ...body,
+      ...rest,
       ...(typeof opened.subject === 'string' ? { subject: opened.subject } : {}),
       text: opened.text,
       html: opened.html,
       attachments: opened.attachments.map(a => ({ filename: a.filename, contentType: a.contentType, size: a.size, content: null })),
+      ...(opened.unprotectedText ? { unprotectedText: opened.unprotectedText } : {}),
       pgp: { ...opened.pgp, onDevice: true },
     },
     attachments: opened.attachments,

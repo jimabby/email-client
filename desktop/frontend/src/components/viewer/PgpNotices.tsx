@@ -41,6 +41,13 @@ export function PgpNotices({ email, pgp }: { email: EmailSummary; pgp: PgpStatus
           : t('This message is signed with a key that belongs to {signer}, not the sender. Treat it with suspicion.', { signer: pgp.signer || t('someone else') })}
       </div>
     )}
+    {pgp.partial && (
+      <div role="alert" data-testid="pgp-partial" className="mb-4 rounded-xl border border-danger/30 bg-danger/8 px-4 py-3 text-[12.5px] text-danger">
+        {pgp.encrypted
+          ? t('Only part of this message was encrypted. What is shown is the encrypted part; the rest is set apart below, and it could have been read or changed on the way.')
+          : t('Only part of this message is signed. The badge covers what is shown here; the rest is set apart below, and the signature says nothing about it.')}
+      </div>
+    )}
     {pgp.learned?.changed && (
       <div role="alert" className="mb-4 rounded-xl border border-danger/30 bg-danger/8 px-4 py-3 text-[12.5px] text-danger">
         {t('{sender} is now advertising a different encryption key. Hermes kept the one you had. Confirm with them before trusting the new key.', { sender: pgp.learned.changed })}
@@ -48,4 +55,27 @@ export function PgpNotices({ email, pgp }: { email: EmailSummary; pgp: PgpStatus
     )}
     </>
   )
+}
+
+/**
+ * An encryption key learned from (or a different one advertised by) the
+ * Autocrypt header of any message, encrypted or not.
+ */
+export function KeyEventNotice({ event }: { event: { learned?: string; changed?: string } }) {
+  const t = useT()
+  if (event.changed) {
+    return (
+      <div role="alert" className="mb-4 rounded-xl border border-danger/30 bg-danger/8 px-4 py-3 text-[12.5px] text-danger">
+        {t('{sender} is now advertising a different encryption key. Hermes kept the one you had. Confirm with them before trusting the new key.', { sender: event.changed })}
+      </div>
+    )
+  }
+  if (event.learned) {
+    return (
+      <div role="status" className="mb-4 rounded-xl bg-accent/12 px-3.5 py-2.5 text-[12.5px] text-ink-2">
+        {t('Hermes saved the encryption key {sender} publishes in their mail, so you can now send them encrypted messages.', { sender: event.learned })}
+      </div>
+    )
+  }
+  return null
 }

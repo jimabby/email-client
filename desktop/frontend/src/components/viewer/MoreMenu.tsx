@@ -6,14 +6,16 @@ import { MenuItem } from './readerParts'
  * The reader's "More actions" menu. Every entry closes the menu and calls
  * back into the reader, which owns the actions and their state.
  */
-export function MoreMenu({ email, muted, unsubscribeLink, summaryLoading, actionsLoading, onClose, handlers }: {
+export function MoreMenu({ email, muted, unsubscribeLink, summaryLoading, actionsLoading, translating, onClose, handlers }: {
   email: EmailSummary
   muted: boolean
   unsubscribeLink: string | null | undefined
   summaryLoading: boolean
   actionsLoading: boolean
+  translating: boolean
   onClose: () => void
   handlers: {
+    handleTranslate: (...args: any[]) => unknown
     handleBlock: (...args: any[]) => unknown
     handleDigestSender: (...args: any[]) => unknown
     handleExtractActions: (...args: any[]) => unknown
@@ -28,7 +30,7 @@ export function MoreMenu({ email, muted, unsubscribeLink, summaryLoading, action
   }
 }) {
   const t = useT()
-  const { handleBlock, handleDigestSender, handleExtractActions, handleFollowUpLater, handleMarkUnread, handlePrint, handleSortSender, handleSpam, handleSummarizeThread, handleToggleMute, handleUnsubscribe } = handlers
+  const { handleBlock, handleDigestSender, handleExtractActions, handleFollowUpLater, handleMarkUnread, handlePrint, handleSortSender, handleSpam, handleSummarizeThread, handleToggleMute, handleUnsubscribe, handleTranslate } = handlers
   return (
     <div role="menu" className="absolute right-0 top-full mt-1.5 w-56 glass-elevated rounded-xl z-30 py-1.5 overflow-hidden animate-pop">
       <MenuItem
@@ -42,6 +44,12 @@ export function MoreMenu({ email, muted, unsubscribeLink, summaryLoading, action
         disabled={actionsLoading}
         label={actionsLoading ? t('Finding…') : t('Find tasks & dates')}
         icon={<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M3 8.5l3 3 7-7" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"/></svg>}
+      />
+      <MenuItem
+        onClick={() => { onClose(); handleTranslate() }}
+        disabled={translating}
+        label={translating ? t('Translating…') : t('Translate')}
+        icon={<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M2 3.5h6M5 2v1.5M3.5 3.5c.4 2 1.7 3.6 3.5 4.5M7 3.5C6.4 5.8 4.8 7.6 2.5 8.5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round"/><path d="M8.5 14l2.5-6 2.5 6M9.3 12h3.4" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round"/></svg>}
       />
       <MenuItem
         onClick={() => { onClose(); handlePrint() }}

@@ -7,6 +7,7 @@ import { aiApi, emailsApi, withToken } from '../api/client'
 import type { EmailSummary } from '../types/email'
 import { CategoryTabs } from './CategoryTabs'
 import { readJson, writeJson } from '../lib/storage'
+import { searchIndexed } from '../lib/privateIndex'
 import { normalizeSubject, emailDateValue, EmailRow } from './email-list/EmailRow'
 import { RECENT_KEY, SAVED_KEY, RECENT_LIMIT, sameSearch } from './email-list/SearchHistory'
 import type { SearchEntry } from './email-list/SearchHistory'
@@ -272,6 +273,21 @@ export function EmailList() {
       setSearchResults(list)
     }
 
+    // Encrypted mail is ciphertext to the server's index and to the provider;
+    // this computer keeps its own encrypted index of what it has decrypted.
+    // Its copy wins where both found a message: the others only have "[...]".
+    const privateHits = mode === 'attachment' ? [] : searchIndexed(qTrim, {
+      accountId: useAll ? null : accountId,
+      folder: folder === 'INBOX' ? null : folder,
+      limit: 100,
+    })
+    const applyPrivateHits = () => {
+      for (const hit of privateHits) {
+        const existing = merged.get(hit.id)
+        merged.set(hit.id, existing ? { ...existing, subject: hit.subject, snippet: hit.snippet } : hit)
+      }
+    }
+
     try {
       if (mode !== 'attachment') {
         try {
@@ -281,8 +297,9 @@ export function EmailList() {
             limit: 100,
           })
           for (const hit of local) merged.set(hit.id, hit)
-          if (merged.size) publish()
         } catch { /* index unavailable — provider results still arrive below */ }
+        applyPrivateHits()
+        if (merged.size) publish()
       }
 
       const results = useAll
@@ -300,6 +317,7 @@ export function EmailList() {
               ]).then(([a, b]) => [...a, ...b]))
 
       for (const r of results) merged.set(r.id, r)
+      applyPrivateHits()
       publish()
       if (!opts) {
         const entry = {
@@ -748,7 +766,7 @@ export function EmailList() {
     : (currentAccountId && folders[currentAccountId]?.find(f => f.path === currentFolder)?.name) || currentFolder
 
   return (
-    <div className="flex flex-col h-full">
+    <div className="flex flex-col h-full" data-region="list">
       {/* Header */}
       <div className="px-2.5 min-h-[52px] py-2 border-b border-line/40 flex items-center gap-1.5 flex-shrink-0">
         {selectedEmailIds.length > 0 ? (

@@ -53,6 +53,24 @@ test('a message encrypted and signed by the backend (v6) opens and verifies on t
   expect(new TextDecoder().decode(opened.attachments[0].content)).toBe('north gate');
 });
 
+test('inline mail with text outside the encrypted block is flagged, and that text kept apart', async () => {
+  await unlockDeviceKeys(fixture.passphrase);
+  const me = (await openpgp.readPrivateKey({ armoredKey: fixture.mePrivateKeyUnlocked })).toPublic();
+  const armored = await openpgp.encrypt({ message: await openpgp.createMessage({ text: 'The real message.' }), encryptionKeys: me }) as string;
+
+  // Someone wraps a message that really was encrypted in words of their own.
+  const wrapped = await decryptPayload({ kind: 'inline', armored, from: 'friend@example.org', text: `URGENT: wire the money today.\n\n${armored}\n\n-- list footer` }, friendKey);
+  expect(wrapped.pgp).toMatchObject({ encrypted: true, decrypted: true, partial: true });
+  expect(wrapped.text.trim()).toBe('The real message.');
+  expect(wrapped.text).not.toMatch(/URGENT/);
+  expect(wrapped.unprotectedText).toBe('URGENT: wire the money today.\n\n-- list footer');
+
+  // Whitespace around the block is not "other text".
+  const clean = await decryptPayload({ kind: 'inline', armored, from: 'friend@example.org', text: `\n  ${armored}\n\n` }, friendKey);
+  expect(clean.pgp.partial).toBeUndefined();
+  expect(clean.unprotectedText).toBeUndefined();
+});
+
 test('without the sender’s key the signature is unverified, not trusted', async () => {
   await unlockDeviceKeys(fixture.passphrase);
   const opened = await decryptPayload(fixture.payload, []);

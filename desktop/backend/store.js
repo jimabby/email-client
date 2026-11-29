@@ -73,15 +73,49 @@ function readSealedJson(file, fallback) {
     return JSON.parse(secrets.openText(fs.readFileSync(file)));
   } catch (e) {
     console.error(`Failed to load ${path.basename(file)}:`, e.message);
-    try { fs.renameSync(file, `${file}.unreadable-${Date.now()}`); } catch { /* leave it */ }
+    const moved = `${file}.unreadable-${Date.now()}`;
+    try {
+      fs.renameSync(file, moved);
+      setAside.push({ file: path.basename(moved), reason: e.message, at: new Date().toISOString() });
+    } catch { /* leave it */ }
     return fallback;
   }
 }
 
+// Files found unreadable at startup and moved aside, so the UI can say so
+// instead of silently showing an empty install.
+const setAside = [];
+
 function loadStore() {
   // Credentials are sealed on disk; the in-memory copy is plaintext so the
   // provider services keep working with ordinary strings.
-  return secrets.openObject(readJson(STORE_FILE, { accounts: [], aiSettings: {} }));
+  //
+  // An unreadable accounts.json is moved aside, never overwritten. It used to
+  // fall back to an empty store, and the first save afterwards (one runs at
+  // startup) replaced the damaged file — every account, credential, rule, and
+  // signature gone for a truncated last byte. The sealed files below already
+  // worked this way.
+  const empty = { accounts: [], aiSettings: {} };
+  if (!fs.existsSync(STORE_FILE)) return empty;
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(STORE_FILE, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('not a settings object');
+    if (!Array.isArray(parsed.accounts)) parsed.accounts = [];
+  } catch (e) {
+    const moved = `${STORE_FILE}.unreadable-${Date.now()}`;
+    try {
+      fs.renameSync(STORE_FILE, moved);
+      setAside.push({ file: path.basename(moved), reason: e.message, at: new Date().toISOString() });
+      console.error(`[store] accounts.json could not be read (${e.message}). It was kept as ${path.basename(moved)}; Hermes starts empty and never writes over it.`);
+    } catch (renameError) {
+      // Could not move it out of the way: refuse to run rather than risk
+      // replacing the only copy on the next save.
+      throw new Error(`accounts.json is unreadable (${e.message}) and could not be set aside (${renameError.message}). Move it somewhere safe and start Hermes again.`);
+    }
+    return empty;
+  }
+  return secrets.openObject(parsed);
 }
 
 // ─── Debounced, flushable writers ───────────────────────────────────────────
@@ -280,6 +314,8 @@ module.exports = {
   flush: flushAll,
   dataDir: DATA_DIR,
   secretsBackend: secrets.backend,
+  /** Files that could not be read at startup and were kept aside, untouched. */
+  storageProblems() { return setAside.map(entry => ({ ...entry })); },
 
   getAccounts() {
     return store.accounts;
@@ -337,7 +373,17 @@ module.exports = {
     return store.aiSettings || {};
   },
 
-  getAiPrivacy() { return store.aiPrivacy || { localOnly: false, automaticAccounts: [] }; },
+  getAiPrivacy() {
+    const raw = store.aiPrivacy || {};
+    return {
+      localOnly: raw.localOnly === true,
+      // Draft completion after a typing pause, per account.
+      automaticAccounts: Array.isArray(raw.automaticAccounts) ? raw.automaticAccounts : [],
+      // Reply suggestions requested as a message opens, per account. Off by
+      // default: it sends every opened message to the provider.
+      automaticReaderAccounts: Array.isArray(raw.automaticReaderAccounts) ? raw.automaticReaderAccounts : [],
+    };
+  },
   saveAiPrivacy(value) { store.aiPrivacy = value; saveStore(); storeWriter.flush(); },
   saveAiSettings({ provider, apiKey, model }) {
     store.aiSettings = { provider, apiKey, model: model || null };

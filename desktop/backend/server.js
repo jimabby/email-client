@@ -6,8 +6,9 @@ const express = require('express');
 const cors = require('cors');
 const apiAuth = require('./middleware/apiAuth');
 const { deviceScope, normalizeScope } = require('./middleware/deviceScope');
-const { hostGuard, isLoopbackHost } = require('./middleware/hostGuard');
-const { apiLimiter, webhookLimiter, aiLimiter, sendLimiter, pgpUnlockLimiter, isLoopback } = require('./middleware/rateLimit');
+const { hostGuard } = require('./middleware/hostGuard');
+const { apiLimiter, webhookLimiter, aiLimiter, sendLimiter, pgpUnlockLimiter } = require('./middleware/rateLimit');
+const { shouldInjectToken } = require('./middleware/tokenBootstrap');
 const store = require('./store');
 
 const app = express();
@@ -161,10 +162,13 @@ app.get('/api/auth-check', (req, res) => {
   res.json({ status: 'ok', authenticated: true, scope: req.auth?.deviceId ? normalizeScope(req.auth.scope) : 'admin' });
 });
 
-// Serve the built frontend (used when running as a desktop app via Electron).
-// The bundled SPA needs the API token to talk to a protected backend, so it is
-// injected into the served HTML rather than shipped in the JS bundle.
-const frontendDist = path.join(__dirname, '../frontend/dist');
+// Serve the built frontend: the desktop app's window, and the browser UI of a
+// cloud deployment (the Docker image puts the build at HERMES_FRONTEND_DIST).
+// The desktop window needs the API token to talk to its protected backend, so
+// it is injected into the served HTML rather than shipped in the JS bundle.
+const frontendDist = process.env.HERMES_FRONTEND_DIST
+  ? path.resolve(process.env.HERMES_FRONTEND_DIST)
+  : path.join(__dirname, '../frontend/dist');
 if (fs.existsSync(frontendDist)) {
   const indexPath = path.join(frontendDist, 'index.html');
 
@@ -181,13 +185,12 @@ if (fs.existsSync(frontendDist)) {
     // token bootstrap below need the nonce to survive the policy above.
     html = html.replace(/<script(?![^>]*\bsrc=)/g, `<script nonce="${nonce}"`);
     // This page is NOT behind apiAuth — it cannot be, since it is what
-    // bootstraps the credential. So the token only ever goes to a caller on
-    // this machine (the Electron window). Handing it to a remote visitor would
-    // give anyone who can reach the port full access to every mailbox.
-    // Both checks: the socket must be local AND the page must have been asked
-    // for by a loopback name. A rebinding page satisfies the first, never the
-    // second.
-    if (process.env.API_TOKEN && isLoopback(req) && isLoopbackHost(req.headers.host)) {
+    // bootstraps the credential. So the token only ever goes to the desktop
+    // app's own window: the backend must have been started by the Electron
+    // shell, the socket must be local, AND the page must have been asked for by
+    // a loopback name. A rebinding page fails the last check; a reverse proxy
+    // on a server fails the first. See middleware/tokenBootstrap.js.
+    if (shouldInjectToken(req)) {
       const bootstrap = `<script nonce="${nonce}">window.__HERMES_TOKEN__=${JSON.stringify(process.env.API_TOKEN)}</script>`;
       html = html.replace('</head>', `${bootstrap}</head>`);
     }

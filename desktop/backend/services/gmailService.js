@@ -1,6 +1,7 @@
 const { google } = require('googleapis');
 const calendar = require('./calendarService');
 const authResults = require('./authResultsService');
+const { syncCursorExpired } = require('./syncCursor');
 
 function createOAuth2Client() {
   return new google.auth.OAuth2(
@@ -173,6 +174,10 @@ function messageToSummary(account, detail, folder) {
     threadId: detail.threadId || null,
     messageId: getHeader('Message-ID'),
     inReplyTo: getHeader('In-Reply-To'),
+    // When Gmail received it — its clock, not the sender's Date header. Kept
+    // through label changes, which is how a restored message is told apart
+    // from a new arrival (mailWatchService).
+    receivedAt: detail.internalDate ? new Date(Number(detail.internalDate)).toISOString() : undefined,
     // Metadata reads carry the top-level MIME type but no parts. A
     // multipart/mixed message is one with attachments in practice — it is the
     // same signal Gmail's own "has:attachment" leans on.
@@ -321,6 +326,8 @@ function bodyFromMessage(account, msg) {
     calendarInvite: calendarText ? calendar.parseInvite(calendarText) : null,
     listUnsubscribe: getHeader('List-Unsubscribe'),
     listUnsubscribePost: getHeader('List-Unsubscribe-Post'),
+    // The sender's advertised OpenPGP key; learned server-side, never sent on.
+    autocrypt: getHeader('Autocrypt') || undefined,
   };
 }
 
@@ -348,6 +355,71 @@ async function fetchEmails(account, folder = 'INBOX', limit = 50, pageToken = nu
   const messages = listRes.data.messages || [];
   const emails = await fetchSummaries(account, messages.map(m => m.id), folder);
   return { emails, nextToken: listRes.data.nextPageToken || null };
+}
+
+// ─── Incremental arrivals (see services/syncCursor.js) ───────────────────────
+
+/** The mailbox's current history id: a sync position. */
+async function syncCursor(account) {
+  const gmail = getGmailClient(account);
+  const profile = await gmail.users.getProfile({ userId: 'me' });
+  return { type: 'gmail-history', historyId: String(profile.data.historyId) };
+}
+
+const HISTORY_MAX_PAGES = 50;
+
+/**
+ * Messages added to the inbox since a history id. Only "messageAdded" events
+ * count: a message moved back into the inbox (Undo of an archive, a screener
+ * "allow") is a label change and never appears here. A single call costs 2
+ * quota units, where the full scan this replaces cost about 5 per message in
+ * the inbox on every arrival.
+ */
+async function inboxChangesSince(account, cursor, { max = 2000 } = {}) {
+  if (cursor?.type !== 'gmail-history' || !cursor.historyId) throw syncCursorExpired();
+  const gmail = getGmailClient(account);
+  const ids = new Set();
+  let latest = String(cursor.historyId);
+  let pageToken;
+  let pages = 0;
+  do {
+    let res;
+    try {
+      res = await gmail.users.history.list({
+        userId: 'me', startHistoryId: cursor.historyId, historyTypes: ['messageAdded'],
+        labelId: 'INBOX', maxResults: 500, ...(pageToken ? { pageToken } : {}),
+      });
+    } catch (err) {
+      // An id older than Gmail keeps history for (about a week) is a 404.
+      if (Number(err?.code || err?.status || err?.response?.status) === 404) throw syncCursorExpired('Gmail no longer has history that old');
+      throw err;
+    }
+    for (const record of res.data.history || []) {
+      for (const added of record.messagesAdded || []) {
+        if (added.message?.id) ids.add(added.message.id);
+      }
+    }
+    if (res.data.historyId) latest = String(res.data.historyId);
+    pageToken = res.data.nextPageToken;
+    if (++pages > HISTORY_MAX_PAGES || ids.size > max) throw syncCursorExpired('Too many changes for an incremental pass');
+  } while (pageToken);
+
+  const emails = [];
+  if (ids.size) {
+    let details = null;
+    try { details = await batchGetMessages(account, [...ids]); } catch { details = null; }
+    if (details && details.size) {
+      // Only what is still in the inbox: something archived or filtered away
+      // since it arrived is not an inbox arrival any more.
+      for (const id of ids) {
+        const detail = details.get(id);
+        if (detail && (detail.labelIds || []).includes('INBOX')) emails.push(messageToSummary(account, detail, 'INBOX'));
+      }
+    } else {
+      emails.push(...await fetchSummaries(account, [...ids], 'INBOX'));
+    }
+  }
+  return { emails, cursor: { type: 'gmail-history', historyId: latest } };
 }
 
 async function searchEmails(account, query, limit = 50) {
@@ -382,7 +454,12 @@ async function fetchEmailBody(account, gmailId) {
 }
 
 // Headers the vacation responder checks before answering, read without a body.
-const POLICY_HEADERS = ['To', 'Cc', 'List-Id', 'List-Unsubscribe', 'Precedence', 'Auto-Submitted', 'X-Auto-Response-Suppress'];
+// Return-Path and Authentication-Results decide who an auto-reply may go to:
+// the envelope sender, and never a forged one.
+const POLICY_HEADERS = ['To', 'Cc', 'List-Id', 'List-Unsubscribe', 'Precedence', 'Auto-Submitted', 'X-Auto-Response-Suppress', 'Return-Path', 'Authentication-Results'];
+// Headers where only the topmost copy is trustworthy: the receiving server
+// adds its own above anything the sender wrote.
+const FIRST_ONLY = new Set(['return-path', 'authentication-results']);
 
 /** Selected headers of one message, keyed in lower case. */
 async function getHeaders(account, gmailId) {
@@ -393,6 +470,7 @@ async function getHeaders(account, gmailId) {
   const out = {};
   for (const h of detail.data.payload?.headers || []) {
     const key = h.name.toLowerCase();
+    if (out[key] && FIRST_ONLY.has(key)) continue;
     out[key] = out[key] ? `${out[key]}, ${h.value}` : h.value;
   }
   return out;
@@ -856,6 +934,8 @@ async function importMessage(account, raw, folder = 'INBOX') {
 
 module.exports = {
   _internals: { extractBody, messageDate, messageToSummary },
+  syncCursor,
+  inboxChangesSince,
   sendRaw,
   saveRawDraft,
   importMessage,

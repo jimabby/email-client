@@ -1,7 +1,10 @@
 services:
   backend:
     build:
-      context: ../desktop/backend
+      # The repository root: the image also builds the browser UI, which needs
+      # shared/ and scripts/ (see deploy/Dockerfile).
+      context: ..
+      dockerfile: deploy/Dockerfile
     restart: unless-stopped
     env_file: ${HERMES_ENV_FILE:-.env}
     environment:

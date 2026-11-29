@@ -31,6 +31,11 @@ record pointing `mail.example.com` to the VPS.
 Caddy obtains and renews HTTPS certificates automatically. The backend is not
 published directly; only Caddy can reach port 3001.
 
+The image is built from the repository root by `deploy/Dockerfile`: it builds
+the browser UI first, then the backend, and serves the UI from
+`HERMES_FRONTEND_DIST`. For an API-only image (phone access, no browser UI),
+`desktop/backend/Dockerfile` still builds with `desktop/backend` as its context.
+
 ## Move existing accounts
 
 The existing `desktop/backend/accounts.json` contains credentials and OAuth
@@ -74,12 +79,15 @@ snoozes, send queues, settings, and cached metadata across container upgrades.
 
 ## Use it from a browser
 
-Open `https://mail.example.com` and paste the same `API_TOKEN` when prompted.
-The token is held for that tab only and is cleared when the tab closes.
+Open `https://mail.example.com` and paste the same `API_TOKEN` when prompted
+(or a per-device token from the recovery settings). The token is held for that
+tab only and is cleared when the tab closes.
 
-The server injects the token into the page automatically for a browser running
-on the server itself, which is how the desktop app authenticates; a remote
-visitor is deliberately never handed it and has to enter it.
+A deployed server never puts the token in the page. Only the desktop app's
+backend does that, for its own window: the Electron shell starts it with
+`HERMES_DESKTOP_SHELL=1`. Before this check, a reverse proxy on the same machine
+with default settings (nginx sends `Host: 127.0.0.1:3001` from a loopback
+socket) would have handed the master token to every visitor.
 
 ## Connect the phone
 
@@ -103,7 +111,13 @@ Two caveats worth knowing: push needs a physical device (a simulator has no
 transport), and tokens are pruned automatically when Expo reports the app was
 uninstalled.
 
-For a managed container host, build `desktop/backend/Dockerfile`, mount a
-persistent disk at `/data`, set the same environment variables, and use the
-host's HTTPS URL. Background schedulers require an always-on instance; services
+With **Hide sender and subject** on in the phone's Settings (always on while
+its app lock is), the server sends that phone only "New message"; tapping it
+still opens the message. Nothing from the mail passes through Expo, Apple, or
+Google, or shows on the lock screen.
+
+For a managed container host, build `deploy/Dockerfile` from the repository
+root (or `desktop/backend/Dockerfile` for the API alone), mount a persistent
+disk at `/data`, set the same environment variables, and use the host's HTTPS
+URL. Background schedulers require an always-on instance; services
 that sleep on idle will delay snooze and queued-send jobs.

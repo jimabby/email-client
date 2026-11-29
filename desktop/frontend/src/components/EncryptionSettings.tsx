@@ -4,6 +4,7 @@ import { useEmailStore } from '../store/emailStore'
 import { confirmDialog, promptDialog } from './DialogHost'
 import { promptUnlockPgp } from '../lib/pgpUnlock'
 import { useT } from '../lib/i18n'
+import { isIndexEnabled, setIndexEnabled, indexedCount, clearIndex } from '../lib/privateIndex'
 import type { PgpKeyInfo } from '../types/email'
 
 /** "ABCD 1234 …" — fingerprints are compared by eye, so group them. */
@@ -264,7 +265,7 @@ export function EncryptionSettings() {
                 <div className="text-[12px] text-ink truncate">{key.email}</div>
                 <div className="text-[10.5px] text-ink-3 font-mono break-all">{formatFingerprint(key.fingerprint)}</div>
                 <div className="text-[10px] text-ink-3">
-                  {key.source === 'autocrypt' ? t('Learned from their mail') : key.source === 'attachment' ? t('Imported from an attachment') : t('Added by you')}
+                  {key.source === 'autocrypt' ? t('Learned from their mail') : key.source === 'attachment' ? t('Imported from an attachment') : key.source === 'wkd' ? t('Found in their domain’s key directory') : t('Added by you')}
                 </div>
                 {key.keyChanged && (
                   <div role="alert" className="text-[11px] text-danger mt-1">
@@ -283,6 +284,40 @@ export function EncryptionSettings() {
           ))}
         </div>
       </section>
+
+      <PrivateIndexSettings />
     </div>
+  )
+}
+
+/**
+ * The server's search index only ever holds ciphertext for encrypted mail.
+ * This computer can keep its own index of what it decrypts.
+ */
+function PrivateIndexSettings() {
+  const t = useT()
+  const [enabled, setEnabled] = useState(isIndexEnabled())
+  const [count, setCount] = useState(indexedCount())
+  const [busy, setBusy] = useState(false)
+  const refresh = () => { setEnabled(isIndexEnabled()); setCount(indexedCount()) }
+  const change = async (work: () => Promise<void>) => {
+    setBusy(true)
+    try { await work() } catch { /* storage unavailable: the state below shows what stuck */ } finally { setBusy(false); refresh() }
+  }
+  return (
+    <section className="border-t border-line pt-5" data-testid="private-index-settings">
+      <h3 className="text-[15px] font-semibold text-ink mb-1 tracking-[-0.01em]">{t('Search encrypted mail on this computer')}</h3>
+      <p className="text-[12.5px] text-ink-3 mb-3 leading-relaxed">
+        {t('The server cannot search encrypted mail. With this on, each encrypted message you open here is added to a private index in this computer’s encrypted storage (up to 1,000 messages), and search includes it. Turning it off deletes the index.')}
+      </p>
+      <label className="flex items-center gap-2 text-[12.5px] text-ink">
+        <input type="checkbox" checked={enabled} disabled={busy} onChange={e => change(() => setIndexEnabled(e.target.checked))} />
+        {t('Keep a private search index of decrypted mail')}
+      </label>
+      <div className="mt-2 flex items-center justify-between text-[11.5px] text-ink-3">
+        <span>{t('{count} messages indexed', { count })}</span>
+        <button disabled={busy || !count} onClick={() => change(clearIndex)} className="text-info hover:underline disabled:opacity-50">{t('Clear')}</button>
+      </div>
+    </section>
   )
 }

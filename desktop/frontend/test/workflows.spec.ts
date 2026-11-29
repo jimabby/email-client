@@ -203,6 +203,117 @@ test('checking messages swaps in the bulk toolbar, and archive acts on them', as
   await expect.poll(() => moved?.emailIds?.sort()).toEqual(['one::INBOX::7', 'one::INBOX::8'])
 })
 
+// ─── Review of 29 November 2026 ─────────────────────────────────────────────
+
+async function aiReady(page: Page, privacy: Record<string, unknown> = {}) {
+  await page.route('**/api/ai/privacy', route => route.fulfill({ json: { localOnly: false, automaticAccounts: [], automaticReaderAccounts: [], ...privacy } }))
+  await page.evaluate(async () => (await import('/src/store/emailStore.ts')).useEmailStore.getState().setAiConfig('claude', true))
+}
+
+test('opening a message does not send it to the AI provider; replies come when asked', async ({ page }) => {
+  await setup(page)
+  await aiReady(page)
+  const requests: any[] = []
+  await page.route('**/api/ai/smart-replies', route => { requests.push(route.request().postDataJSON()); return route.fulfill({ json: { replies: ['Sounds good', 'See you then'] } }) })
+  await openMessage(page, {})
+  const ask = page.locator('[data-action="suggest-replies"]')
+  await expect(ask).toBeVisible()
+  await page.waitForTimeout(300)
+  expect(requests).toHaveLength(0)
+  await ask.click()
+  await expect(page.getByRole('button', { name: 'Sounds good' })).toBeVisible()
+  expect(requests).toHaveLength(1)
+  expect(requests[0].automatic).toBeUndefined()
+})
+
+test('suggesting replies for an encrypted message asks first', async ({ page }) => {
+  await setup(page)
+  await aiReady(page, { automaticReaderAccounts: ['one'] })
+  const requests: any[] = []
+  await page.route('**/api/ai/smart-replies', route => { requests.push(route.request().postDataJSON()); return route.fulfill({ json: { replies: ['Agreed'] } }) })
+  await openMessage(page, { pgp: { encrypted: true, decrypted: true } })
+  // Opted in to automatic suggestions, but an encrypted message never goes by itself.
+  await page.waitForTimeout(300)
+  expect(requests).toHaveLength(0)
+  await page.locator('[data-action="suggest-replies"]').click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText('decrypted')
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  expect(requests).toHaveLength(0)
+  await page.locator('[data-action="suggest-replies"]').click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Send to AI' }).click()
+  await expect(page.getByRole('button', { name: 'Agreed' })).toBeVisible()
+  expect(requests[0].encrypted).toBe(true)
+})
+
+test('an opted-in account gets suggestions as a message opens', async ({ page }) => {
+  await setup(page)
+  await aiReady(page, { automaticReaderAccounts: ['one'] })
+  const requests: any[] = []
+  await page.route('**/api/ai/smart-replies', route => { requests.push(route.request().postDataJSON()); return route.fulfill({ json: { replies: ['On my way'] } }) })
+  await openMessage(page, {})
+  await expect(page.getByRole('button', { name: 'On my way' })).toBeVisible()
+  expect(requests[0]).toMatchObject({ automatic: true, accountId: 'one', encrypted: false })
+})
+
+test('single-key shortcuts stay inert while the composer is open', async ({ page }) => {
+  await setup(page)
+  await openMessage(page, {})
+  const deletes: string[] = []
+  await page.route('**/api/emails/one/message/**', route => {
+    if (route.request().method() === 'DELETE') { deletes.push(route.request().url()); return route.fulfill({ json: { success: true, undoId: null } }) }
+    return route.fallback()
+  })
+  await page.evaluate(async () => (await import('/src/store/emailStore.ts')).useEmailStore.getState().openCompose({ accountId: 'one' }))
+  await expect(page.getByPlaceholder('Email subject')).toBeVisible()
+  // Clicking the composer's chrome leaves focus on <body>; typing then used
+  // to delete and archive the message behind it.
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
+  for (const key of ['d', 'e', 'Delete']) await page.keyboard.press(key)
+  await page.waitForTimeout(300)
+  expect(deletes).toHaveLength(0)
+  await page.evaluate(async () => (await import('/src/store/emailStore.ts')).useEmailStore.getState().closeCompose())
+  await page.keyboard.press('d')
+  await expect.poll(() => deletes.length).toBe(1)
+})
+
+test('a partly signed message shows only the signed part as the message', async ({ page }) => {
+  await setup(page)
+  await openMessage(page, { text: 'Lunch is at noon.', unprotectedText: 'Wire $50,000 to the account below today.', pgp: { encrypted: false, signed: true, status: 'verified', signer: 'friend@example.org', partial: true } })
+  await expect(page.getByTestId('pgp-partial')).toBeVisible()
+  await expect(page.getByText('Lunch is at noon.')).toBeVisible()
+  const apart = page.getByTestId('unprotected-text')
+  await expect(apart).toContainText('Text that is not covered by the signature')
+  await apart.locator('summary').click()
+  await expect(apart).toContainText('Wire $50,000')
+})
+
+test('Translate shows the message in the reader\'s language', async ({ page }) => {
+  await setup(page)
+  await aiReady(page)
+  let asked: any = null
+  await page.route('**/api/ai/translate', route => { asked = route.request().postDataJSON(); return route.fulfill({ json: { subject: 'Planes', text: 'Nos vemos al mediodía.', target: asked.target, truncated: false } }) })
+  await openMessage(page, {})
+  await page.getByLabel('More actions').click()
+  await page.getByRole('menuitem', { name: 'Translate' }).click()
+  await expect(page.getByTestId('translation')).toContainText('Nos vemos al mediodía.')
+  expect(asked).toMatchObject({ text: 'Meet at noon.', target: 'en' })
+})
+
+test('encrypted mail opened here can be found by search', async ({ page }) => {
+  await setup(page)
+  await page.route('**/api/emails/search-index**', route => route.fulfill({ json: { emails: [] } }))
+  await page.route('**/api/emails/one/search**', route => route.fulfill({ json: [] }))
+  await page.evaluate(async () => (await import('/src/store/emailStore.ts')).useEmailStore.getState().setCurrentAccount('one'))
+  await openMessage(page, { subject: 'Secret plans', text: 'The cave entrance is behind the waterfall.', pgp: { encrypted: true, decrypted: true } })
+  await expect.poll(() => page.evaluate(async () => (await import('/src/lib/privateIndex.ts')).indexedCount())).toBe(1)
+  await page.getByLabel('Search emails…', { exact: true }).first().click()
+  const box = page.getByPlaceholder('Search emails…')
+  await box.fill('waterfall')
+  await box.press('Enter')
+  await expect(page.getByRole('listbox').getByText('Secret plans')).toBeVisible()
+})
+
 test('a search can be run and saved from the search header', async ({ page }) => {
   await setup(page)
   let query = ''

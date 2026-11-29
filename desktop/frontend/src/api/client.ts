@@ -132,6 +132,10 @@ export const accountsApi = {
   setSaveSentCopy: (id: string, saveSentCopy: boolean | null) =>
     api.patch<{ account: Account }>(`/auth/accounts/${id}`, { saveSentCopy }).then(r => r.data),
 
+  /** Saved files the backend found unreadable at startup and kept aside. */
+  storageStatus: () =>
+    api.get<{ setAside: { file: string; reason: string; at: string }[] }>('/auth/storage-status').then(r => r.data),
+
   getGmailAuthUrl: () => api.get<{ url: string }>('/auth/gmail').then(r => r.data),
   getOutlookAuthUrl: () => api.get<{ url: string }>('/auth/outlook').then(r => r.data),
 }
@@ -464,6 +468,10 @@ export const emailsApi = {
   getDailyReport: () =>
     api.get<{ subject: string; html: string; text: string; date: string } | null>('/emails/daily-report').then(r => r.data),
 
+  /** The reader closed the report; it stays on the server until this. */
+  dismissDailyReport: (date?: string) =>
+    api.post('/emails/daily-report/dismiss', { date }).then(r => r.data),
+
   // ─── Snooze ──────────────────────────────────────────────────────────────
   snooze: (accountId: string, emailId: string, until: string, email: EmailSummary, folder?: string) =>
     api.post<{ success: boolean; snooze: SnoozeItem }>(
@@ -501,9 +509,19 @@ export const emailsApi = {
 
 // ─── AI Settings ──────────────────────────────────────────────────────────────
 
+export interface AiPrivacy {
+  localOnly: boolean
+  /** Accounts whose drafts may be completed after a typing pause. */
+  automaticAccounts: string[]
+  /** Accounts whose messages may get reply suggestions as they open. */
+  automaticReaderAccounts: string[]
+}
+
+export interface Translation { subject: string; text: string; target: string; truncated: boolean }
+
 export const aiApi = {
-  privacy: () => api.get<{ localOnly: boolean; automaticAccounts: string[] }>('/ai/privacy').then(r => r.data),
-  savePrivacy: (value: { localOnly: boolean; automaticAccounts: string[] }) => api.put('/ai/privacy', value),
+  privacy: () => api.get<AiPrivacy>('/ai/privacy').then(r => ({ ...r.data, automaticReaderAccounts: r.data.automaticReaderAccounts || [] })),
+  savePrivacy: (value: AiPrivacy) => api.put<AiPrivacy>('/ai/privacy', value).then(r => r.data),
   getSettings: () =>
     api.get<{ provider: 'claude' | 'openai' | 'gemini' | null; configured: boolean; model: string | null }>('/ai/settings').then(r => r.data),
 
@@ -525,8 +543,15 @@ export const aiApi = {
   summarizeThread: (params: { subject: string; messages: { from: string; date: string; body: string }[] }) =>
     api.post<{ summary: string; keyPoints: string[]; actionItems: string[] }>('/ai/thread-summary', params, SLOW).then(r => r.data),
 
-  smartReplies: (params: { from: string; subject: string; body: string }) =>
+  /**
+   * `automatic` marks a request the user did not ask for (the reader opening
+   * a message); the server allows it only for opted-in accounts and never for
+   * encrypted mail.
+   */
+  smartReplies: (params: { from: string; subject: string; body: string; automatic?: boolean; accountId?: string; encrypted?: boolean }) =>
     api.post<{ replies: string[] }>('/ai/smart-replies', params, SLOW).then(r => r.data),
+  translate: (params: { subject?: string; text: string; target: string }) =>
+    api.post<Translation>('/ai/translate', params, SLOW).then(r => r.data),
   extractActions: (params: { subject: string; body: string }) =>
     api.post<{ actions: { title: string; kind: 'task' | 'calendar'; date?: string; details?: string }[] }>('/ai/extract-actions', params, SLOW).then(r => r.data),
   summarizeAttachment: (params: { filename: string; contentType: string; content?: string | null; text?: string }) =>

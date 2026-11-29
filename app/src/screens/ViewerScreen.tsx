@@ -19,7 +19,7 @@ import { ActionSheet } from '../components/ActionSheet';
 import { initials, senderName, formatFullDate, stripHtml } from '../utils';
 import type { EmailBody, EmailSummary, PgpStatus, ThreadSummary } from '../types';
 import type { RootStackParamList } from '../navigation';
-import { useTr, tr as translate } from '../i18n';
+import { useTr, tr as translate, useLanguageStore } from '../i18n';
 
 // Quick snooze choices (mirrors the desktop viewer).
 function snoozeChoices(): { label: string; until: Date }[] {
@@ -169,7 +169,47 @@ export default function ViewerScreen({ navigation, route }: Props) {
 
   const plainBody = () => body?.text || (body?.html ? stripHtml(body.html) : '') || email.snippet || '';
 
+  /**
+   * Ask before decrypted text leaves for the AI provider. A message decrypted
+   * on this phone was never seen by the server at all; an AI request would
+   * send it there, and on to a third party, in plaintext.
+   */
+  const confirmAi = (action: string, includeThread = false): Promise<boolean> => {
+    const threadEncrypted = includeThread && thread.some(item => item.body.pgp?.encrypted);
+    if (!body?.pgp?.encrypted && !threadEncrypted) return Promise.resolve(true);
+    const message = body?.pgp?.onDevice
+      ? tr('This message was decrypted on this phone, so your server has never seen it. {action} sends its text to your server and on to the AI provider.', { action })
+      : tr('This conversation includes a message that was sent to you encrypted. {action} sends its decrypted text to the AI provider, outside the encryption.', { action });
+    return new Promise(resolve => {
+      Alert.alert(tr('Send decrypted mail to the AI provider?'), message, [
+        { text: tr('Cancel'), style: 'cancel', onPress: () => resolve(false) },
+        { text: tr('Send to AI'), style: 'destructive', onPress: () => resolve(true) },
+      ], { cancelable: true, onDismiss: () => resolve(false) });
+    });
+  };
+
+  const uiLanguage = useLanguageStore(s => s.language);
+  const [translation, setTranslation] = useState<{ subject: string; text: string; truncated: boolean } | null>(null);
+  const [translating, setTranslating] = useState(false);
+  useEffect(() => { setTranslation(null); }, [email.id]);
+
+  const translateMessage = async () => {
+    if (translation) { setTranslation(null); return; }
+    const text = plainBody();
+    if (!text.trim()) return;
+    if (!(await confirmAi(tr('Translating')))) return;
+    setTranslating(true);
+    try {
+      setTranslation(await api.translate({ subject: email.subject, text, target: uiLanguage }));
+    } catch (err) {
+      Alert.alert(tr('Could not translate this message'), errorMessage(err));
+    } finally {
+      setTranslating(false);
+    }
+  };
+
   const loadReplies = async () => {
+    if (!(await confirmAi(tr('Suggesting replies')))) return;
     setRepliesLoading(true);
     try {
       setReplies(await api.smartReplies({ from: email.from, subject: email.subject, body: plainBody() }));
@@ -181,6 +221,7 @@ export default function ViewerScreen({ navigation, route }: Props) {
   };
 
   const loadSummary = async () => {
+    if (!(await confirmAi(tr('Summarising this conversation'), true))) return;
     setSummaryLoading(true);
     try {
       // The whole conversation when there is one — "summarise" on a reply
@@ -355,6 +396,25 @@ export default function ViewerScreen({ navigation, route }: Props) {
                     ? <ActivityIndicator color={t.ai} size="small" />
                     : <Text style={styles.aiChipText}>✦ {tr('Suggest replies')}</Text>}
                 </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.aiChip}
+                  onPress={translateMessage}
+                  disabled={translating}
+                  accessibilityLabel={translation ? tr('Hide translation') : tr('Translate')}
+                >
+                  {translating
+                    ? <ActivityIndicator color={t.ai} size="small" />
+                    : <Text style={styles.aiChipText}>✦ {translation ? tr('Hide translation') : tr('Translate')}</Text>}
+                </TouchableOpacity>
+              </View>
+            )}
+
+            {translation && (
+              <View style={styles.aiCard}>
+                <Text style={styles.aiCardTitle}>{tr('Translated by AI')}</Text>
+                {!!translation.subject && <Text style={[styles.aiCardBody, { fontWeight: '600', marginBottom: space.sm }]}>{translation.subject}</Text>}
+                <Text style={styles.aiCardBody} selectable>{translation.text}</Text>
+                {translation.truncated && <Text style={[styles.privacyText, { marginTop: space.sm }]}>{tr('Only the first part of this long message was translated.')}</Text>}
               </View>
             )}
 
@@ -442,6 +502,39 @@ export default function ViewerScreen({ navigation, route }: Props) {
               </View>
             )}
 
+            {body?.pgp?.partial && (
+              <View style={[styles.privacyNotice, { borderColor: t.danger, borderWidth: StyleSheet.hairlineWidth }]} accessibilityRole="alert">
+                <Text style={[styles.privacyText, { color: t.danger }]}>
+                  {body.pgp.encrypted
+                    ? tr('Only part of this message was encrypted. What is shown is the encrypted part; the rest is set apart below, and it could have been read or changed on the way.')
+                    : tr('Only part of this message is signed. The badge covers what is shown here; the rest is set apart below, and the signature says nothing about it.')}
+                </Text>
+              </View>
+            )}
+
+            {(() => {
+              const keyEvent = body?.keyEvent || body?.pgp?.learned;
+              if (keyEvent?.changed) {
+                return (
+                  <View style={[styles.privacyNotice, { borderColor: t.danger, borderWidth: StyleSheet.hairlineWidth }]} accessibilityRole="alert">
+                    <Text style={[styles.privacyText, { color: t.danger }]}>
+                      {tr('{sender} is now advertising a different encryption key. Hermes kept the one you had. Confirm with them before trusting the new key.', { sender: keyEvent.changed })}
+                    </Text>
+                  </View>
+                );
+              }
+              if (keyEvent?.learned) {
+                return (
+                  <View style={styles.privacyNotice}>
+                    <Text style={styles.privacyText}>
+                      {tr('Hermes saved the encryption key {sender} publishes in their mail, so you can now send them encrypted messages.', { sender: keyEvent.learned })}
+                    </Text>
+                  </View>
+                );
+              }
+              return null;
+            })()}
+
             {sanitized ? (
               <View style={styles.bodyWrap}>
                 {totalBlocked(sanitized.blocked) > 0 && (
@@ -480,6 +573,17 @@ export default function ViewerScreen({ navigation, route }: Props) {
               <Text style={styles.plainBody} selectable>{body.text}</Text>
             ) : (
               <Text style={styles.error}>{tr('No content')}</Text>
+            )}
+
+            {/* Whatever sat outside a partly protected block, kept apart from
+                the protected content the badge vouches for. */}
+            {body?.pgp?.partial && !!body.unprotectedText && (
+              <View style={[styles.privacyNotice, styles.unprotectedBox, { borderColor: t.danger }]}>
+                <Text style={[styles.privacyText, { color: t.danger, fontWeight: '600' }]}>
+                  {body.pgp.encrypted ? tr('Text that was not encrypted') : tr('Text that is not covered by the signature')}
+                </Text>
+                <Text style={[styles.plainBody, { padding: 0, color: t.textMuted }]} selectable>{body.unprotectedText}</Text>
+              </View>
             )}
           </>
         )}
@@ -629,6 +733,7 @@ function makeStyles(t: Palette, ui: Ui) {
       paddingHorizontal: space.md, paddingVertical: 9,
     },
     privacyText: { color: t.textMuted, fontSize: 12, flexShrink: 1 },
+    unprotectedBox: { flexDirection: 'column', alignItems: 'flex-start', borderWidth: StyleSheet.hairlineWidth, marginHorizontal: space.lg },
     privacyAction: { color: t.accent, fontSize: 12, fontWeight: '600' },
     plainBody: { color: t.text, fontSize: 15, lineHeight: 23, padding: space.lg },
     error: { ...ui.secondary, textAlign: 'center', marginTop: 40 },

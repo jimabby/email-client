@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react'
-import { aiApi, emailsApi, recoveryApi } from '../api/client'
+import { aiApi, emailsApi, recoveryApi, type AiPrivacy } from '../api/client'
 import { useEmailStore } from '../store/emailStore'
+import { useT } from '../lib/i18n'
 import type { Folder } from '../types/email'
 
 export function MailControls() {
+  const t = useT()
   const accounts = useEmailStore(s => s.accounts)
   const [accountId, setAccountId] = useState(accounts[0]?.id || '')
   const [folders, setFolders] = useState<Folder[]>([])
@@ -11,7 +13,7 @@ export function MailControls() {
   const [since, setSince] = useState('')
   const [until, setUntil] = useState('')
   const [coverage, setCoverage] = useState<any>(null)
-  const [privacy, setPrivacy] = useState<{ localOnly: boolean; automaticAccounts: string[] } | null>(null)
+  const [privacy, setPrivacy] = useState<AiPrivacy | null>(null)
   const [error, setError] = useState('')
   useEffect(() => { aiApi.privacy().then(setPrivacy).catch(e => setError(String(e))) }, [])
   useEffect(() => { if (accountId) emailsApi.getFolders(accountId).then(setFolders).catch(e => setError(String(e))) }, [accountId])
@@ -23,11 +25,15 @@ export function MailControls() {
     try { await aiApi.savePrivacy(next); setPrivacy(next); setError('') } catch (e) { setError(String(e)) }
   }
   return <section className="space-y-3 border-t border-line pt-4">
-    <h3>AI privacy</h3>
-    <p className="text-xs">Local-only mode blocks external AI requests for this backend. Manual draft assistance previews the text before sending. Automatic completion sends the current subject and draft after a typing pause only for opted-in accounts.</p>
+    <h3>{t('AI privacy')}</h3>
+    <p className="text-xs">{t('Local-only mode blocks external AI requests for this backend. Manual draft assistance previews the text before sending. Automatic completion sends the current subject and draft after a typing pause only for opted-in accounts.')}</p>
+    <p className="text-xs">{t('Reply suggestions and other reader tools run only when you ask, unless you turn on automatic suggestions for an account below. Encrypted messages are never sent automatically, and Hermes asks before sending one.')}</p>
     {privacy && <>
-      <label className="block"><input type="checkbox" checked={privacy.localOnly} onChange={e => savePrivacy({ ...privacy, localOnly: e.target.checked })} /> Local-only mode</label>
-      {accounts.map(account => <label key={account.id} className="block"><input type="checkbox" disabled={privacy.localOnly} checked={privacy.automaticAccounts.includes(account.id)} onChange={e => savePrivacy({ ...privacy, automaticAccounts: e.target.checked ? [...privacy.automaticAccounts, account.id] : privacy.automaticAccounts.filter(id => id !== account.id) })} /> Automatic completion for {account.email}</label>)}
+      <label className="block"><input type="checkbox" checked={privacy.localOnly} onChange={e => savePrivacy({ ...privacy, localOnly: e.target.checked })} /> {t('Local-only mode')}</label>
+      {accounts.map(account => <div key={account.id} className="space-y-1">
+        <label className="block"><input type="checkbox" disabled={privacy.localOnly} checked={privacy.automaticAccounts.includes(account.id)} onChange={e => savePrivacy({ ...privacy, automaticAccounts: e.target.checked ? [...privacy.automaticAccounts, account.id] : privacy.automaticAccounts.filter(id => id !== account.id) })} /> {t('Automatic completion for {email}', { email: account.email })}</label>
+        <label className="block"><input type="checkbox" data-testid={`auto-replies-${account.id}`} disabled={privacy.localOnly} checked={privacy.automaticReaderAccounts.includes(account.id)} onChange={e => savePrivacy({ ...privacy, automaticReaderAccounts: e.target.checked ? [...privacy.automaticReaderAccounts, account.id] : privacy.automaticReaderAccounts.filter(id => id !== account.id) })} /> {t('Suggest replies as messages open for {email} (sends each opened message to the AI provider)', { email: account.email })}</label>
+      </div>)}
     </>}
     <h3>Search coverage</h3>
     <p className="text-xs">Coverage describes locally retained messages, not every message on the provider. Backfill fetches message bodies in the selected range. The index retains up to {coverage?.limit || 50000} messages; older entries may be evicted.</p>

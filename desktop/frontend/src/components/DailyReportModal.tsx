@@ -1,12 +1,20 @@
 import DOMPurify from 'dompurify'
 import { useEmailStore } from '../store/emailStore'
+import { emailsApi } from '../api/client'
 import { useT } from '../lib/i18n'
 
 export function DailyReportModal() {
-  const { pendingReport, clearPendingReport } = useEmailStore()
+  const { pendingReport, clearPendingReport: closeLocally } = useEmailStore()
   const t = useT()
 
   if (!pendingReport) return null
+
+  // Reading no longer clears the report on the server (every client should get
+  // to see it), so closing it here is what dismisses it everywhere.
+  const clearPendingReport = () => {
+    emailsApi.dismissDailyReport(pendingReport.date).catch(() => {})
+    closeLocally()
+  }
 
   const clean = DOMPurify.sanitize(pendingReport.html)
 

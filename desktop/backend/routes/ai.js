@@ -2,8 +2,9 @@ const express = require('express');
 const router = express.Router();
 const {
   streamSuggestion, suggestText, streamChat, listGeminiModels, rankEmailsWithAI, summarizeThreadWithAI,
-  generateSmartReplies, extractActionsWithAI, summarizeAttachmentWithAI, MODEL_CHOICES, DEFAULT_MODELS, modelFor,
+  generateSmartReplies, extractActionsWithAI, summarizeAttachmentWithAI, translateWithAI, MODEL_CHOICES, DEFAULT_MODELS, modelFor,
 } = require('../services/aiService');
+const { canonicalPath } = require('../middleware/deviceScope');
 
 // Model ids are passed straight to a provider API; keep them to the characters
 // real ids use.
@@ -11,19 +12,51 @@ const MODEL_ID = /^[A-Za-z0-9._:\-/]{1,100}$/;
 const store = require('../store');
 const searchIndex = require('../services/searchIndexService');
 
+const accountList = (value) => Array.isArray(value) && value.every(id => typeof id === 'string' && store.getAccount(id));
+
 router.get('/privacy', (req, res) => res.json(store.getAiPrivacy()));
 router.put('/privacy', (req, res) => {
-  const { localOnly, automaticAccounts } = req.body || {};
-  if (typeof localOnly !== 'boolean' || !Array.isArray(automaticAccounts) || automaticAccounts.some(id => typeof id !== 'string' || !store.getAccount(id))) return res.status(400).json({ error: 'Invalid AI privacy settings' });
-  store.saveAiPrivacy({ localOnly, automaticAccounts: [...new Set(automaticAccounts)] });
+  const { localOnly, automaticAccounts, automaticReaderAccounts } = req.body || {};
+  if (typeof localOnly !== 'boolean' || !accountList(automaticAccounts)) return res.status(400).json({ error: 'Invalid AI privacy settings' });
+  if (automaticReaderAccounts !== undefined && !accountList(automaticReaderAccounts)) return res.status(400).json({ error: 'Invalid AI privacy settings' });
+  store.saveAiPrivacy({
+    localOnly,
+    automaticAccounts: [...new Set(automaticAccounts)],
+    // An older client that does not know this setting sends none: keep it.
+    automaticReaderAccounts: [...new Set(automaticReaderAccounts ?? store.getAiPrivacy().automaticReaderAccounts)],
+  });
   res.json(store.getAiPrivacy());
 });
+
+// Everything that sends mail content to the AI provider.
+const NETWORK_PATHS = new Set(['/suggest', '/suggest-text', '/chat', '/smart-replies', '/extract-actions', '/summarize-attachment', '/thread-summary', '/rank', '/priority', '/gemini-models', '/translate']);
+
 router.use((req, res, next) => {
-  const networkPaths = ['/suggest', '/suggest-text', '/chat', '/smart-replies', '/extract-actions', '/summarize-attachment', '/thread-summary', '/rank', '/priority', '/gemini-models'];
-  if (!networkPaths.includes(req.path)) return next();
+  // Express routes without regard to case or a trailing slash, so the list is
+  // compared with the path as the router reads it — the same normalisation
+  // middleware/deviceScope.js needed. Matching the raw path let "/Suggest"
+  // past the automatic-request checks below.
+  const path = canonicalPath(req.path);
+  if (!NETWORK_PATHS.has(path)) return next();
   const privacy = store.getAiPrivacy();
   if (privacy.localOnly) return res.status(403).json({ error: 'Local-only mode blocks external AI requests.' });
-  if (req.body?.automatic === true && (req.body.mode !== 'complete' || !privacy.automaticAccounts.includes(req.body.accountId))) return res.status(403).json({ error: 'Enable automatic completion for this account in AI privacy settings.' });
+  // A request the user did not ask for: a client sending text by itself.
+  // Each kind has its own per-account opt-in, and encrypted mail never goes.
+  if (req.body?.automatic === true) {
+    const accountId = req.body.accountId;
+    if (path === '/suggest' || path === '/suggest-text') {
+      if (req.body.mode !== 'complete' || !privacy.automaticAccounts.includes(accountId)) {
+        return res.status(403).json({ error: 'Enable automatic completion for this account in AI privacy settings.' });
+      }
+    } else if (path === '/smart-replies') {
+      if (req.body.encrypted === true) return res.status(403).json({ error: 'Encrypted messages are never sent to the AI provider automatically.' });
+      if (!privacy.automaticReaderAccounts.includes(accountId)) {
+        return res.status(403).json({ error: 'Enable automatic reply suggestions for this account in AI privacy settings.' });
+      }
+    } else {
+      return res.status(403).json({ error: 'Only draft completion and reply suggestions can run automatically.' });
+    }
+  }
   next();
 });
 
@@ -185,6 +218,19 @@ router.post('/summarize-attachment', async (req, res) => {
     if (!text) return res.status(400).json({ error: 'This attachment type cannot be converted to text' });
     res.json({ summary: await summarizeAttachmentWithAI({ ...req.body, text }) });
   } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// POST /api/ai/translate  Body: { subject?, text, target: 'en' | 'zh' | … }
+// Only ever on request: the reader's Translate action.
+router.post('/translate', async (req, res) => {
+  if (!hasAiKey()) return res.status(400).json({ error: 'No AI configured' });
+  const text = String(req.body?.text || '');
+  if (!text.trim()) return res.status(400).json({ error: 'There is no text to translate' });
+  try {
+    res.json(await translateWithAI({ subject: req.body?.subject, text, target: req.body?.target }));
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.message });
+  }
 });
 
 // POST /api/ai/priority

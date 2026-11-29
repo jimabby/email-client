@@ -3,99 +3,64 @@ const assert = require('node:assert');
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
-const http = require('node:http');
 
 process.env.HERMES_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-bootstrap-'));
 process.env.HERMES_SECRET_KEY = 'a'.repeat(64);
 fs.writeFileSync(path.join(process.env.HERMES_DATA_DIR, 'accounts.json'), '{"accounts":[],"aiSettings":{}}');
 
+const { shouldInjectToken } = require('../middleware/tokenBootstrap');
+
 /**
  * The page that bootstraps window.__HERMES_TOKEN__ cannot itself sit behind
- * apiAuth — it is what hands the SPA its credential. So the token must only
- * ever reach a caller on this machine. Serving it to a remote visitor would
- * give anyone who can reach the port full read/write access to every mailbox.
+ * apiAuth — it is what hands the desktop UI its credential. So the token must
+ * only ever reach the desktop app's own window. Serving it to anyone else
+ * gives them full read/write access to every mailbox.
  */
 
 const API_TOKEN = 'z'.repeat(48);
+const DESKTOP = { API_TOKEN, HERMES_DESKTOP_SHELL: '1' };
 
-// Rebuild the same express wiring server.js uses for the SPA catch-all, without
-// binding a port or starting the schedulers.
-function buildApp({ remoteAddress }) {
-  const express = require('express');
-  const app = express();
+const req = (remoteAddress, host = '127.0.0.1:3001') => ({ socket: { remoteAddress }, headers: { host } });
 
-  const indexHtml = '<!DOCTYPE html><html><head><title>Hermes</title></head><body></body></html>';
-
-  function isLoopbackRequest(req) {
-    const addr = req.socket.remoteAddress || '';
-    if (addr === '::1') return true;
-    const v4 = addr.startsWith('::ffff:') ? addr.slice(7) : addr;
-    return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(v4);
-  }
-
-  // Simulate the peer address the socket would report.
-  app.use((req, res, next) => {
-    Object.defineProperty(req, 'socket', { value: { remoteAddress }, configurable: true });
-    next();
-  });
-
-  app.get('*', (req, res) => {
-    let html = indexHtml;
-    if (API_TOKEN && isLoopbackRequest(req)) {
-      html = html.replace('</head>', `<script>window.__HERMES_TOKEN__=${JSON.stringify(API_TOKEN)}</script></head>`);
-    }
-    res.type('html').send(html);
-  });
-
-  return app;
-}
-
-function get(app, url = '/') {
-  return new Promise((resolve, reject) => {
-    const server = app.listen(0, '127.0.0.1', () => {
-      http.get({ port: server.address().port, path: url }, (res) => {
-        let body = '';
-        res.on('data', c => { body += c; });
-        res.on('end', () => { server.close(); resolve(body); });
-      }).on('error', (err) => { server.close(); reject(err); });
-    });
-  });
-}
-
-test('the SPA bootstrap hands the API token to a caller on this machine', async () => {
-  const body = await get(buildApp({ remoteAddress: '127.0.0.1' }));
-  assert.ok(body.includes('__HERMES_TOKEN__'), 'loopback request should receive the token');
-  assert.ok(body.includes(API_TOKEN), 'the token value should be present');
+test('the desktop window, on this machine, receives the token', () => {
+  assert.equal(shouldInjectToken(req('127.0.0.1'), DESKTOP), true);
+  assert.equal(shouldInjectToken(req('127.0.0.1', 'localhost:3001'), DESKTOP), true);
 });
 
-test('IPv4-mapped loopback counts as local', async () => {
-  const body = await get(buildApp({ remoteAddress: '::ffff:127.0.0.1' }));
-  assert.ok(body.includes(API_TOKEN));
+test('IPv4-mapped and IPv6 loopback count as local', () => {
+  assert.equal(shouldInjectToken(req('::ffff:127.0.0.1'), DESKTOP), true);
+  assert.equal(shouldInjectToken(req('::1', '[::1]:3001'), DESKTOP), true);
 });
 
-test('IPv6 loopback counts as local', async () => {
-  const body = await get(buildApp({ remoteAddress: '::1' }));
-  assert.ok(body.includes(API_TOKEN));
-});
-
-test('a remote visitor never receives the API token', async () => {
+test('a remote visitor never receives the API token', () => {
   for (const addr of ['203.0.113.9', '10.1.2.3', '172.20.0.4', '::ffff:10.1.2.3']) {
-    const body = await get(buildApp({ remoteAddress: addr }));
-    assert.ok(!body.includes(API_TOKEN), `${addr} must not receive the token`);
-    assert.ok(!body.includes('__HERMES_TOKEN__'), `${addr} must not receive the bootstrap script`);
+    assert.equal(shouldInjectToken(req(addr), DESKTOP), false, `${addr} must not receive the token`);
   }
 });
 
-test('an address that only looks loopback is rejected', async () => {
-  // A hostile Host/X-Forwarded-For cannot reach this check at all, but a
-  // near-miss address must not slip through the pattern either.
+test('an address that only looks loopback is rejected', () => {
   for (const addr of ['1127.0.0.1', '127.0.0.1.evil.example', '0.0.0.0', '']) {
-    const body = await get(buildApp({ remoteAddress: addr }));
-    assert.ok(!body.includes(API_TOKEN), `${addr} must not receive the token`);
+    assert.equal(shouldInjectToken(req(addr), DESKTOP), false, `${addr} must not receive the token`);
   }
 });
 
-test('the rest of the 127.0.0.0/8 range is still local', async () => {
-  const body = await get(buildApp({ remoteAddress: '127.0.0.53' }));
-  assert.ok(body.includes(API_TOKEN));
+test('the rest of the 127.0.0.0/8 range is still local', () => {
+  assert.equal(shouldInjectToken(req('127.0.0.53'), DESKTOP), true);
+});
+
+test('a DNS-rebinding page is refused: its Host header names the attacker', () => {
+  assert.equal(shouldInjectToken(req('127.0.0.1', 'attacker.example:3001'), DESKTOP), false);
+});
+
+test('a server behind a same-host reverse proxy never injects the token', () => {
+  // nginx's default `proxy_set_header Host $proxy_host` connects from loopback
+  // and names the upstream, so both loopback checks pass. Only the desktop
+  // shell sets HERMES_DESKTOP_SHELL, and a server deployment never does.
+  const proxied = req('127.0.0.1', '127.0.0.1:3001');
+  assert.equal(shouldInjectToken(proxied, { API_TOKEN }), false);
+  assert.equal(shouldInjectToken(proxied, { API_TOKEN, HERMES_DESKTOP_SHELL: 'true' }), false);
+});
+
+test('there is nothing to inject without a token', () => {
+  assert.equal(shouldInjectToken(req('127.0.0.1'), { HERMES_DESKTOP_SHELL: '1' }), false);
 });

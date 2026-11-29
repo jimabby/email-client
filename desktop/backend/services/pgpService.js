@@ -1,5 +1,18 @@
 const crypto = require('crypto');
 const openpgp = require('openpgp');
+
+// OpenPGP.js decompresses without any limit by default, and a compressed
+// packet of zeros expands about 750:1 — an 87 KB message measured at 64 MB.
+// Anyone holding the user's public key (it rides in every Autocrypt header)
+// could mail a few megabytes that expand to gigabytes the moment any client
+// opens the message, and the backend decrypts on their behalf. Nothing a real
+// message needs comes near this cap: the provider's own size limit is far
+// below it even after base64.
+const MAX_DECOMPRESSED_BYTES = (() => {
+  const mb = Number(process.env.HERMES_PGP_MAX_DECOMPRESSED_MB);
+  return (Number.isFinite(mb) && mb > 0 ? mb : 128) * 1024 * 1024;
+})();
+openpgp.config.maxDecompressedMessageSize = MAX_DECOMPRESSED_BYTES;
 const MailComposer = require('nodemailer/lib/mail-composer');
 const MimeNode = require('nodemailer/lib/mime-node');
 const addressparser = require('nodemailer/lib/addressparser');
@@ -595,10 +608,36 @@ async function evaluateSignatures(signatures, senderAddress, keys) {
   return best;
 }
 
+/**
+ * May an Autocrypt header on this message be believed? Trust on first use is
+ * only as good as the From it trusts, and a From is trivially forged: a
+ * stranger could plant their own key for your bank the first time "the bank"
+ * wrote. So the receiving server's verdict decides: a DMARC or aligned pass is
+ * believed; a failure, or a signature by some other domain, is not. Mail with
+ * no authentication results at all (a server that records none) keeps the old
+ * trust-on-first-use behaviour rather than never learning anything.
+ */
+function autocryptTrusted(authentication) {
+  if (!authentication) return true;
+  if (authentication.status === 'pass') return true;
+  return authentication.status === 'unknown' && authentication.kind === 'none';
+}
+
 /** Learn a correspondent's key from an Autocrypt header (trust on first use). */
-async function learnAutocrypt(headers, senderAddress) {
-  const value = headerValue(headers, 'autocrypt');
-  if (!value) return null;
+async function learnAutocrypt(headers, senderAddress, { authentication } = {}) {
+  return learnFromAutocryptHeader(headerValue(headers, 'autocrypt'), senderAddress, { authentication });
+}
+
+/**
+ * Learn from the value of an Autocrypt header. Used on every message a client
+ * opens, encrypted or not — the Autocrypt way: a correspondent's first,
+ * ordinary message is what carries their key.
+ * @returns {Promise<null | { learned: string } | { changed: string }>}
+ */
+async function learnFromAutocryptHeader(rawValue, senderAddress, { authentication } = {}) {
+  const value = String(rawValue || '').replace(/\r?\n[ \t]+/g, ' ');
+  if (!value.trim()) return null;
+  if (!autocryptTrusted(authentication)) return null;
   const addr = lower(value.match(/(?:^|;)\s*addr=([^;\s]+)/i)?.[1]);
   const keydata = value.match(/(?:^|;)\s*keydata=([A-Za-z0-9+/=\s]+)/i)?.[1];
   if (!addr || addr !== lower(senderAddress) || !keydata || ownAddresses().has(addr)) return null;
@@ -640,11 +679,11 @@ async function bodyFromEntity(entity) {
  *   message carries no OpenPGP protection; otherwise the readable content and
  *   a status object. Attachments carry their decrypted bytes.
  */
-async function open(raw, { from = '', fallbackText = '' } = {}) {
+async function open(raw, { from = '', fallbackText = '', authentication } = {}) {
   const { headers, body } = splitHeaderBody(raw);
   const contentType = headerValue(headers, 'content-type');
   const sender = addressparser(from || headerValue(headers, 'from'))[0]?.address || '';
-  const learned = await learnAutocrypt(headers, sender);
+  const learned = await learnAutocrypt(headers, sender, { authentication });
   const keys = await verificationKeys();
 
   const base = lower(contentType.split(';')[0]);
@@ -678,14 +717,28 @@ async function open(raw, { from = '', fallbackText = '' } = {}) {
   }
 
   // Inline PGP, as older clients and some webmail send it.
+  //
+  // The protected block is the message; anything around it is not. Splicing
+  // the decrypted or verified block back into the surrounding text and badging
+  // the whole thing let anyone wrap a genuine signed paragraph (from a mailing
+  // list, say) in words of their own and borrow its "verified" — the partial-
+  // signing spoof. Text outside the block comes back separately, flagged.
   const parsed = await simpleParser(Buffer.isBuffer(raw) ? raw : Buffer.from(raw, 'binary'));
   const text = parsed.text || fallbackText || '';
   const inline = text.match(ARMORED_MESSAGE);
+  const withLearned = (pgp) => ({ ...pgp, ...(learned ? { learned } : {}) });
   if (inline) {
     const result = await decryptArmored(inline[0], sender, keys, { inline: true });
-    if (result.pgp.error) return result;
-    const replaced = text.replace(inline[0], result.text);
-    return { ...result, text: replaced, html: '', attachments: result.attachments };
+    if (result.pgp.error) return { ...result, pgp: withLearned(result.pgp) };
+    const unprotected = outsideBlock(text, inline[0]);
+    return {
+      ...result,
+      text: result.text,
+      html: '',
+      attachments: result.attachments,
+      ...(unprotected ? { unprotectedText: unprotected } : {}),
+      pgp: withLearned({ ...result.pgp, ...(unprotected ? { partial: true } : {}) }),
+    };
   }
   const clear = text.match(CLEARSIGNED);
   if (clear) {
@@ -693,12 +746,32 @@ async function open(raw, { from = '', fallbackText = '' } = {}) {
       const message = await openpgp.readCleartextMessage({ cleartextMessage: clear[0] });
       const result = await openpgp.verify({ message, verificationKeys: keys, expectSigned: false });
       const signature = await evaluateSignatures(result.signatures, sender, keys);
-      return { text: text.replace(clear[0], message.getText()), html: '', attachments: [], pgp: { encrypted: false, ...signature } };
+      const unprotected = outsideBlock(text, clear[0]);
+      return {
+        text: message.getText(),
+        html: '',
+        attachments: [],
+        ...(unprotected ? { unprotectedText: unprotected } : {}),
+        pgp: withLearned({ encrypted: false, ...signature, ...(unprotected ? { partial: true } : {}) }),
+      };
     } catch (err) {
-      return { text, html: '', attachments: [], pgp: { encrypted: false, signed: true, status: 'bad', error: err.message } };
+      return { text, html: '', attachments: [], pgp: withLearned({ encrypted: false, signed: true, status: 'bad', error: err.message }) };
     }
   }
   return null;
+}
+
+/**
+ * The text around an inline OpenPGP block, or '' when the block is all there
+ * is. Whitespace alone does not count; a mailing-list footer or a sentence
+ * someone added does.
+ */
+function outsideBlock(text, block) {
+  const at = text.indexOf(block);
+  if (at < 0) return '';
+  const before = text.slice(0, at).trim();
+  const after = text.slice(at + block.length).trim();
+  return [before, after].filter(Boolean).join('\n\n');
 }
 
 async function decryptArmored(armored, sender, keys, { inline = false } = {}) {
@@ -728,13 +801,18 @@ async function decryptArmored(armored, sender, keys, { inline = false } = {}) {
       const nested = splitHeaderBody(data);
       const nestedType = headerValue(nested.headers, 'content-type');
       if (/^multipart\/signed/i.test(nestedType) && /pgp-signature/i.test(paramOf(nestedType, 'protocol'))) {
-        const inner = await open(data, { from: sender });
+        // Headers inside the encrypted part are not learned from: no server
+        // vouched for them (the outer message's verdict already applied).
+        const inner = await open(data, { from: sender, authentication: { status: 'inner' } });
         if (inner) { content = inner; if (!signature.signed && inner.pgp?.signed) signature = { signed: true, status: inner.pgp.status, signer: inner.pgp.signer, fingerprint: inner.pgp.fingerprint }; }
       }
       content = content ? { text: content.text, html: content.html, attachments: content.attachments, ...(content.subject !== undefined ? { subject: content.subject } : {}) } : await bodyFromEntity(data);
     }
     return { ...content, pgp: { encrypted: true, decrypted: true, ...signature } };
   } catch (err) {
+    if (/maximum decompressed message size/i.test(err.message)) {
+      return { text: '', html: '', attachments: [], pgp: { encrypted: true, decrypted: false, error: `This message would expand to more than ${Math.round(MAX_DECOMPRESSED_BYTES / 1048576)} MB when opened, so Hermes refused to open it. A genuine message is never this large; treat it as hostile.` } };
+    }
     const noKey = /decryption key|session key|no.*key/i.test(err.message);
     // The unlocked keys could not open it, but a locked one might.
     if (noKey && privateKeys.locked) return lockedResult();
@@ -828,5 +906,6 @@ module.exports = {
   protect,
   looksProtected,
   open,
-  _internals: { partsOf, splitHeaderBody, headerValue, paramOf, recipientsOf, innerEntity, parsedKeys, unlocked, emailsOf },
+  learnFromAutocryptHeader,
+  _internals: { partsOf, splitHeaderBody, headerValue, paramOf, recipientsOf, innerEntity, parsedKeys, unlocked, emailsOf, outsideBlock, autocryptTrusted, MAX_DECOMPRESSED_BYTES },
 };

@@ -1,6 +1,7 @@
 const { ConfidentialClientApplication } = require('@azure/msal-node');
 const calendar = require('./calendarService');
 const authResults = require('./authResultsService');
+const { syncCursorExpired } = require('./syncCursor');
 
 const SCOPES = ['https://graph.microsoft.com/Mail.ReadWrite', 'https://graph.microsoft.com/Mail.Send', 'https://graph.microsoft.com/User.Read'];
 const REDIRECT_URI = process.env.OUTLOOK_REDIRECT_URI || 'http://localhost:3001/api/auth/outlook/callback';
@@ -162,6 +163,8 @@ function _outlookMsgToSummary(account, msg, folder) {
     threadId: msg.conversationId || null,
     messageId: msg.internetMessageId || '',
     hasAttachments: msg.hasAttachments === true,
+    // Stamped by Exchange on delivery and kept through moves.
+    receivedAt: msg.receivedDateTime || undefined,
   };
 }
 
@@ -214,6 +217,36 @@ async function fetchEmails(account, folder = 'INBOX', limit = 50, pageToken = nu
   const data = await graphRequestWithRefresh(account, url);
   const emails = (data.value || []).map(msg => _outlookMsgToSummary(account, msg, folder));
   return { emails, nextToken: data['@odata.nextLink'] || null };
+}
+
+// ─── Incremental arrivals (see services/syncCursor.js) ───────────────────────
+
+/** Outlook's position is the newest receive time already handled (the watermark). */
+async function syncCursor() {
+  return { type: 'outlook-received' };
+}
+
+const CHANGES_MAX_PAGES = 20;
+
+/**
+ * Inbox messages received at or after the watermark, oldest first.
+ * receivedDateTime is stamped by Exchange on delivery and survives a move, so
+ * a message moved back into the inbox is not returned as new. The boundary
+ * second is asked for again and de-duplicated by mailWatchService.
+ */
+async function inboxChangesSince(account, cursor, { watermark, max = 2000 } = {}) {
+  if (cursor?.type !== 'outlook-received' || !Number.isFinite(watermark)) throw syncCursorExpired();
+  const since = new Date(watermark).toISOString();
+  let url = `/me/mailFolders/inbox/messages?$filter=receivedDateTime ge ${since}&$orderby=receivedDateTime asc&$top=100&$select=${SELECT_FIELDS}`;
+  const emails = [];
+  let pages = 0;
+  while (url) {
+    const data = await graphRequestWithRefresh(account, url);
+    for (const msg of data.value || []) emails.push(_outlookMsgToSummary(account, msg, 'INBOX'));
+    if (emails.length > max || ++pages > CHANGES_MAX_PAGES) throw syncCursorExpired('Too many changes for an incremental pass');
+    url = data['@odata.nextLink'] || null;
+  }
+  return { emails, cursor: { type: 'outlook-received' } };
 }
 
 async function searchEmails(account, query, limit = 50) {
@@ -297,6 +330,8 @@ async function fetchEmailBody(account, outlookId) {
     calendarInvite: calendarText ? calendar.parseInvite(calendarText) : null,
     listUnsubscribe: header('list-unsubscribe'),
     listUnsubscribePost: header('list-unsubscribe-post'),
+    // The sender's advertised OpenPGP key; learned server-side, never sent on.
+    autocrypt: header('autocrypt') || undefined,
   };
 }
 
@@ -411,6 +446,8 @@ async function getHeaders(account, outlookId) {
   const out = {};
   for (const h of msg?.internetMessageHeaders || []) {
     const key = String(h.name || '').toLowerCase();
+    // Only the topmost copy is the receiving server's own.
+    if (out[key] && (key === 'return-path' || key === 'authentication-results')) continue;
     out[key] = out[key] ? `${out[key]}, ${h.value}` : h.value;
   }
   // Graph normalises recipients; prefer them to the raw headers.
@@ -646,7 +683,9 @@ module.exports = {
   sendRaw,
   saveRawDraft,
   getThreadingInfo,
-  _internals: { graphUrl, formatSender },
+  syncCursor,
+  inboxChangesSince,
+  _internals: { graphUrl, formatSender, _outlookMsgToSummary },
   importMessage,
   getHeaders,
   getAuthUrl,

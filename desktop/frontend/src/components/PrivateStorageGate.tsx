@@ -6,7 +6,7 @@ export function PrivateStorageGate({ children }: { children: ReactNode }) {
   const t = useT(); const [ready, setReady] = useState(false); const [password, setPassword] = useState(''); const [error, setError] = useState(''); const [busy, setBusy] = useState(false)
   const unlock = async (passphrase?: string) => {
     setBusy(true)
-    try { await initializePrivateStorage(passphrase); useEmailStore.setState({ drafts: readPrivate('hermes-drafts', []) }); setPassword(''); setReady(true) }
+    try { await initializePrivateStorage(passphrase); useEmailStore.setState({ drafts: readPrivate('hermes-drafts', []), contacts: readPrivate<string[]>('hermes-contacts', []) }); setPassword(''); setReady(true) }
     catch { setError(t('Could not unlock private storage. Check your passphrase or system keychain. Existing data has been kept.')) }
     finally { setBusy(false) }
   }

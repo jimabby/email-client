@@ -5,6 +5,7 @@ const nodemailer = require('nodemailer');
 const MailComposer = require('nodemailer/lib/mail-composer');
 const calendar = require('./calendarService');
 const authResults = require('./authResultsService');
+const { syncCursorExpired } = require('./syncCursor');
 
 // ─── IMAP Connection Pool ─────────────────────────────────────────────────────
 // One persistent connection per account. All operations are serialized through
@@ -315,6 +316,9 @@ function toSummary(account, msg, folder) {
     messageId: envelope.messageId || '',
     inReplyTo: envelope.inReplyTo || '',
     hasAttachments: msg.bodyStructure ? collectStructureAttachments(msg.bodyStructure).length > 0 : undefined,
+    // INTERNALDATE: when the server took delivery. A MOVE or COPY keeps it,
+    // so a message put back in the inbox is not mistaken for a new arrival.
+    receivedAt: msg.internalDate instanceof Date && !Number.isNaN(msg.internalDate.getTime()) ? msg.internalDate.toISOString() : undefined,
   };
 }
 
@@ -322,10 +326,50 @@ function toSummary(account, msg, folder) {
 // the attachment flag (from BODYSTRUCTURE — no bytes) and References for
 // threading, without downloading bodies.
 const SUMMARY_FETCH = {
-  envelope: true, uid: true, flags: true, bodyStructure: true,
+  envelope: true, uid: true, flags: true, bodyStructure: true, internalDate: true,
   headers: ['references'],
   source: { maxLength: SNIPPET_SOURCE_BYTES },
 };
+
+// ─── Incremental arrivals (see services/syncCursor.js) ───────────────────────
+
+/** Where the inbox stands: its UIDVALIDITY and the next UID it will assign. */
+async function syncCursor(account) {
+  return getConn(account).run(async (client) => {
+    const mailbox = await client.mailboxOpen('INBOX');
+    if (!mailbox.uidNext) throw syncCursorExpired('This server does not report UIDNEXT');
+    return { type: 'imap-uid', uidValidity: String(mailbox.uidValidity), uidNext: Number(mailbox.uidNext) };
+  });
+}
+
+/**
+ * Inbox messages with a UID at or above the saved UIDNEXT: everything the
+ * server delivered (or that was moved in) since. A changed UIDVALIDITY means
+ * every UID was reassigned, and only a full scan can tell what is new.
+ */
+async function inboxChangesSince(account, cursor, { max = 5000 } = {}) {
+  if (cursor?.type !== 'imap-uid' || !Number(cursor.uidNext)) throw syncCursorExpired();
+  return getConn(account).run(async (client) => {
+    const mailbox = await client.mailboxOpen('INBOX');
+    if (String(mailbox.uidValidity) !== String(cursor.uidValidity)) throw syncCursorExpired('The inbox UIDVALIDITY changed');
+    const from = Number(cursor.uidNext);
+    const emails = [];
+    let highest = from - 1;
+    if (!mailbox.uidNext || Number(mailbox.uidNext) > from) {
+      for await (const msg of client.fetch(`${from}:*`, SUMMARY_FETCH, { uid: true })) {
+        // "n:*" always includes the newest message, even when n is past it.
+        if (msg.uid < from) continue;
+        emails.push(toSummary(account, msg, 'INBOX'));
+        if (msg.uid > highest) highest = msg.uid;
+        if (emails.length > max) throw syncCursorExpired('Too many changes for an incremental pass');
+      }
+    }
+    return {
+      emails,
+      cursor: { type: 'imap-uid', uidValidity: String(mailbox.uidValidity), uidNext: Math.max(Number(mailbox.uidNext) || 0, highest + 1, from) },
+    };
+  });
+}
 
 async function fetchEmails(account, folder = 'INBOX', limit = 50, pageToken = null) {
   return getConn(account).run(async (client) => {
@@ -502,8 +546,11 @@ function rawHeader(parsed, name) {
 // the recipients — everything the vacation responder needs, without a body.
 const POLICY_HEADERS = [
   'to', 'cc', 'list-id', 'list-unsubscribe', 'precedence', 'auto-submitted',
-  'x-auto-response-suppress',
+  'x-auto-response-suppress', 'return-path', 'authentication-results',
 ];
+// Only the topmost copy counts: the receiving server adds its own above
+// anything the sender wrote in.
+const FIRST_ONLY = new Set(['return-path', 'authentication-results']);
 
 function parseHeaderBlock(buffer) {
   const text = String(buffer || '').replace(/\r?\n[ \t]+/g, ' ');
@@ -512,6 +559,7 @@ function parseHeaderBlock(buffer) {
     const at = line.indexOf(':');
     if (at <= 0) continue;
     const key = line.slice(0, at).trim().toLowerCase();
+    if (out[key] && FIRST_ONLY.has(key)) continue;
     out[key] = out[key] ? `${out[key]}, ${line.slice(at + 1).trim()}` : line.slice(at + 1).trim();
   }
   return out;
@@ -560,14 +608,18 @@ async function fetchEmailBody(account, uid, folder = 'INBOX') {
       references: Array.isArray(parsed.references)
         ? parsed.references.join(' ')
         : (parsed.references || ''),
+      // The topmost Authentication-Results line, which the receiving server
+      // wrote; mailparser's map can hand back a lower one the sender forged.
       authentication: authResults.summarize(
-        parsed.headers?.get('authentication-results'),
+        rawHeader(parsed, 'authentication-results'),
         parsed.from?.text,
       ),
       calendarInvite: calendarText ? calendar.parseInvite(calendarText) : null,
       // RFC 2369 / 8058 — what one-click unsubscribe needs.
       listUnsubscribe: rawHeader(parsed, 'list-unsubscribe'),
       listUnsubscribePost: rawHeader(parsed, 'list-unsubscribe-post'),
+      // The sender's advertised OpenPGP key; learned server-side, never sent on.
+      autocrypt: rawHeader(parsed, 'autocrypt') || undefined,
       // Metadata only — bytes come from getAttachment on demand so a message
       // with large attachments doesn't have to be buffered through the API
       // just to display its text.
@@ -1035,7 +1087,9 @@ async function testConnection(account) {
 module.exports = {
   sendRaw,
   saveRawDraft,
-  _internals: { snippetFromSource, threadRoot, referencesFromHeaders, parseHeaderBlock, shouldSaveSentCopy, uidSet },
+  syncCursor,
+  inboxChangesSince,
+  _internals: { snippetFromSource, threadRoot, referencesFromHeaders, parseHeaderBlock, shouldSaveSentCopy, uidSet, toSummary },
   imapSecurity,
   smtpSecurity,
   bulkSetFlag,

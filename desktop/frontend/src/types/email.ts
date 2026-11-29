@@ -84,6 +84,15 @@ export interface EmailBody {
   cachedAt?: string;
   /** Set when the message was opened with OpenPGP (see PgpBadge). */
   pgp?: PgpStatus | null;
+  /**
+   * With pgp.partial: the message's text outside its signed or encrypted
+   * block. Shown apart from the protected content, which is all the badge
+   * vouches for.
+   */
+  unprotectedText?: string;
+  /** An encryption key learned from this message's Autocrypt header, or a
+   *  different key it advertised for a sender whose key is already on file. */
+  keyEvent?: { learned?: string; changed?: string } | null;
 }
 
 /** What OpenPGP made of a message. */
@@ -103,6 +112,12 @@ export interface PgpStatus {
   /** Encrypted to a key that needs its passphrase first. */
   locked?: boolean;
   learned?: { learned?: string; changed?: string };
+  /**
+   * Only part of the message is inside the signed or encrypted block (inline
+   * OpenPGP with other text around it, such as a mailing-list footer — or
+   * someone wrapping a genuine signed paragraph in words of their own).
+   */
+  partial?: boolean;
 }
 
 export interface PgpKeyInfo {
@@ -113,7 +128,7 @@ export interface PgpKeyInfo {
   algorithm: string | null;
   createdAt: string | null;
   addedAt?: string;
-  source?: 'generated' | 'imported' | 'manual' | 'autocrypt' | 'attachment';
+  source?: 'generated' | 'imported' | 'manual' | 'autocrypt' | 'attachment' | 'wkd';
   publicKey?: string;
   keyChanged?: { fingerprint: string; seenAt: string } | null;
   /** Stored passphrase-encrypted; usable only while unlocked. */

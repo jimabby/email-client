@@ -40,15 +40,33 @@ cannot be edited. Undo cancels a job and keeps it in Outbox for recovery.
 
 ## Synchronization, rules, and access
 
-Sync status shows per-account progress, last success, errors, and the number of
-locally indexed messages, with a manual retry action. Inbox polling paginates
-beyond the former 25-message limit and stores checkpoints across restarts. The
-first sync establishes a baseline without applying arrival rules to historical
-mail. Subsequent syncs process newly observed messages. A repeated page token or
-the 100,000-message safety limit surfaces an error without advancing the
-checkpoint. This is a full inbox scan, so very large mailboxes may consume
-significant provider quota. Search covers indexed messages, not an assurance
-that every folder has been downloaded. Unicode word segmentation supports CJK.
+Sync status shows per-account progress, last success, errors, the last pass's
+mode (full or incremental), and the number of locally indexed messages, with a
+manual retry action. The first sync establishes a baseline without applying
+arrival rules to historical mail, and checkpoints survive restarts.
+
+Arrivals are incremental. Each provider reports what reached the inbox since a
+saved cursor: Gmail from its history API (only "message added" events, a few
+quota units per check), IMAP from the inbox's UIDVALIDITY and UIDNEXT, and
+Outlook from the server-stamped receive time. A full inbox scan runs only on the
+first sync, when a cursor expires (an aged-out Gmail history id, a changed
+UIDVALIDITY, more changes than one pass should carry), on manual recovery, and
+as a reconciliation every 12 hours. A repeated page token or the
+100,000-message safety limit stops a full scan with an error, without advancing
+the checkpoint.
+
+A message counts as an arrival only if the server received it after the newest
+message already handled (Gmail internalDate, IMAP INTERNALDATE, Outlook
+receivedDateTime — never the sender's Date header). A message moved back into
+the inbox — Undo of an archive or delete, a screener "allow", a digest
+"release" — keeps its original receive time, so it no longer re-runs rules, the
+screener, the digest, or the auto-responder, and raises no new-mail
+notification. Receive times more than an hour in the future are not trusted.
+IMAP servers that do not keep INTERNALDATE through a move treat a restored
+message as new, as before.
+
+Search covers indexed messages, not an assurance that every folder has been
+downloaded. Unicode word segmentation supports CJK.
 
 Rule previews list matching subjects, senders, and actions without applying
 changes, including for disabled rules. Previews use the supplied sample (loaded

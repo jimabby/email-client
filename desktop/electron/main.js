@@ -211,6 +211,9 @@ function startBackend(masterKey) {
       BIND_HOST: '127.0.0.1',
       PORT: String(BACKEND_PORT),
       HERMES_INSTANCE_ID: INSTANCE_ID,
+      // Only a backend started by this shell hands its window the token (see
+      // backend/middleware/tokenBootstrap.js). A server never sets this.
+      HERMES_DESKTOP_SHELL: '1',
     },
   });
 

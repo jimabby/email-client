@@ -49,6 +49,13 @@ router.get('/accounts', (req, res) => {
   res.json(store.getAccounts().map(publicAccount));
 });
 
+// Saved data the backend could not read at startup and moved aside rather than
+// overwrite. An empty account list with no explanation looks like data loss;
+// this lets the client say where the original went.
+router.get('/storage-status', (req, res) => {
+  res.json({ setAside: store.storageProblems(), dataDir: req.auth?.deviceId ? undefined : store.dataDir });
+});
+
 // Restart the arrival watcher so it picks up changed credentials.
 async function rewatch(accountId) {
   try {

@@ -113,9 +113,23 @@ export function baseDomain(host: string): string {
 
 const IPV4 = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 
+/**
+ * An href as a browser reads it. The URL standard strips tabs and newlines
+ * from anywhere in the string and C0 controls and spaces from either end, and
+ * for http(s) it treats "\" as "/" and skips any run of slashes after the
+ * scheme — so "https:evil.example", "https:/evil.example", and
+ * "https:\\evil.example" all open evil.example. Requiring "https://" here let
+ * exactly those forms through with no warning at all.
+ */
+export function normalizeHref(href: string): string {
+  return String(href || '')
+    .replace(/[\t\n\r]/g, '')
+    .replace(/^[\u0000- ]+|[\u0000- ]+$/g, '')
+}
+
 /** Split an http(s) href into its parts, or null if it is not one. */
 function parseHttpUrl(href: string): { host: string; userinfo: string } | null {
-  const match = /^\s*https?:\/\/([^/?#\\]*)/i.exec(href);
+  const match = /^https?:[\\/]*([^/?#\\]*)/i.exec(normalizeHref(href));
   if (!match) return null;
   let authority = match[1];
   let userinfo = '';

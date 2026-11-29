@@ -54,6 +54,21 @@ test('ordinary links are allowed', () => {
   }
 });
 
+test('entities decode once, so the text "&lt;" survives a quote', () => {
+  assert.equal(policy.htmlToText('<p>write &amp;lt;b&amp;gt; for bold</p>'), 'write &lt;b&gt; for bold');
+  assert.equal(policy.htmlToText('<p>&#x4f60;&#22909; &#128512; &AMP;</p>'), '你好 😀 &');
+  assert.equal(policy.htmlToText('<p>&#0; &#99999999;</p>'), '&#0; &#99999999;');
+});
+
+test('a scheme split by tabs or newlines is read as the browser reads it', () => {
+  // Browsers drop tabs and newlines anywhere in a URL, so these are all
+  // javascript: links. Tested raw, they looked scheme-less and passed.
+  for (const href of ['java\tscript:alert(1)', 'java\nscript:alert(1)', 'jav\r\nascript:alert(1)', '\u0001javascript:alert(1)', 'data\t:text/html,x']) {
+    assert.equal(policy.isSafeLinkHref(href), false, JSON.stringify(href));
+  }
+  assert.equal(policy.isSafeLinkHref('ht\ttps://acme.com'), true);
+});
+
 test('an empty href is not a link', () => {
   assert.equal(policy.isSafeLinkHref(''), false);
   assert.equal(policy.isSafeLinkHref('   '), false);

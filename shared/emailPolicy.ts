@@ -34,7 +34,12 @@ export const ALLOWED_ATTR = [
 const SAFE_LINK_SCHEMES = /^(https?|mailto|tel|callto|sms|webcal):/i
 
 export function isSafeLinkHref(href: string): boolean {
-  const value = String(href || '').trim()
+  // Read the scheme the way a browser will: it ignores tabs and newlines
+  // anywhere ("java\tscript:" is javascript:) and controls and spaces at
+  // either end. Testing the raw string called that scheme-less, so "safe".
+  const value = String(href || '')
+    .replace(/[\t\n\r]/g, '')
+    .replace(/^[\u0000- ]+|[\u0000- ]+$/g, '')
   if (!value) return false
   // A relative or anchor href has no scheme and cannot execute.
   if (/^[#/?]/.test(value)) return true
@@ -151,13 +156,20 @@ export function htmlToText(html: string): string {
     .replace(/<\/(p|div|tr|li|h[1-6]|blockquote|table)>/gi, '\n')
     .replace(/<li[^>]*>/gi, '• ')
     .replace(/<[^>]+>/g, '')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#0?39;|&apos;/gi, "'")
-    .replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code)))
+    // One pass, so "&amp;lt;" (the text "&lt;") stays "&lt;". Decoding &amp;
+    // first and &lt; after turned it into "<": the quote of a message that
+    // talked about markup showed different text from the message itself.
+    .replace(/&(nbsp|amp|lt|gt|quot|apos|#x[0-9a-f]+|#\d+);/gi, (entity, name: string) => {
+      const lower = name.toLowerCase()
+      if (lower === 'nbsp') return ' '
+      if (lower === 'amp') return '&'
+      if (lower === 'lt') return '<'
+      if (lower === 'gt') return '>'
+      if (lower === 'quot') return '"'
+      if (lower === 'apos') return "'"
+      const code = lower.startsWith('#x') ? parseInt(lower.slice(2), 16) : parseInt(lower.slice(1), 10)
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : entity
+    })
     .replace(/[ \t]+/g, ' ')
     .split('\n').map(line => line.trim()).join('\n')
     .replace(/\n{3,}/g, '\n\n')

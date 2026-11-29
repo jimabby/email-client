@@ -7,7 +7,7 @@ const TARGET = { accountId: 'a1', emailId: 'a1::7', index: 0, folder: 'INBOX' };
 test('a ticket redeems once and only once', () => {
   const { token } = tickets.issue(TARGET);
   const first = tickets.redeem(token);
-  assert.deepEqual(first, { ...TARGET, kind: 'attachment', inline: true, limit: undefined });
+  assert.deepEqual(first, { ...TARGET, kind: 'attachment', inline: true, limit: undefined, pgp: false });
   // The whole point: a URL that leaks after use is worthless.
   assert.equal(tickets.redeem(token), null);
 });
@@ -21,6 +21,13 @@ test('a ticket carries its kind and disposition', () => {
   assert.equal(exportClaim.kind, 'export');
   assert.equal(exportClaim.folder, 'Sent');
   assert.equal(exportClaim.limit, 10);
+});
+
+test('a ticket for a decrypted attachment still says so when redeemed', () => {
+  // Without the flag the route re-read the provider's parts and served the
+  // encrypted blob at that index instead of the decrypted file.
+  assert.equal(tickets.redeem(tickets.issue({ ...TARGET, pgp: true }).token).pgp, true);
+  assert.equal(tickets.redeem(tickets.issue(TARGET).token).pgp, false);
 });
 
 test('an unknown token is refused', () => {

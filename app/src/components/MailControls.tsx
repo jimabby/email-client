@@ -1,17 +1,19 @@
 import { useEffect, useState } from 'react';
 import { View, Text, TextInput, TouchableOpacity, Switch } from 'react-native';
-import { api, errorMessage } from '../api';
+import { api, errorMessage, type AiPrivacy } from '../api';
 import { useTheme } from '../ThemeContext';
+import { useTr } from '../i18n';
 import type { Account, Folder } from '../types';
 export function MailControls() {
   const { t } = useTheme();
+  const tr = useTr();
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [accountId, setAccountId] = useState('');
   const [folders, setFolders] = useState<Folder[]>([]);
   const [folder, setFolder] = useState('INBOX');
   const [since, setSince] = useState(''); const [until, setUntil] = useState('');
   const [coverage, setCoverage] = useState<any>(null);
-  const [privacy, setPrivacy] = useState<{ localOnly: boolean; automaticAccounts: string[] } | null>(null);
+  const [privacy, setPrivacy] = useState<AiPrivacy | null>(null);
   const [error, setError] = useState('');
   useEffect(() => {
     api.listAccounts().then(list => { setAccounts(list); setAccountId(list[0]?.id || ''); }).catch(e => setError(errorMessage(e)));
@@ -22,10 +24,16 @@ export function MailControls() {
   useEffect(() => { if (accountId) api.getFolders(accountId).then(setFolders).catch(e => setError(errorMessage(e))); }, [accountId]);
   const savePrivacy = async (value: NonNullable<typeof privacy>) => { try { await api.saveAiPrivacy(value); setPrivacy(value); } catch (e) { setError(errorMessage(e)); } };
   return <View style={{ gap: 12, marginTop: 20 }}>
-    <Text style={{ color: t.text, fontWeight: 'bold' }}>AI privacy</Text>
-    <Text style={{ color: t.text }}>Local-only mode blocks external AI calls. Draft assistance previews the text before sending. Automatic completion is a desktop feature that sends drafts after a typing pause.</Text>
-    {privacy && <><Text style={{ color: t.text }}>Local-only mode</Text><Switch accessibilityLabel="Local-only mode" value={privacy.localOnly} onValueChange={localOnly => savePrivacy({ ...privacy, localOnly })} />
-      {accounts.map(a => <View key={a.id}><Text style={{ color: t.text }}>Automatic completion: {a.email}</Text><Switch disabled={privacy.localOnly} value={privacy.automaticAccounts.includes(a.id)} onValueChange={enabled => savePrivacy({ ...privacy, automaticAccounts: enabled ? [...privacy.automaticAccounts, a.id] : privacy.automaticAccounts.filter(id => id !== a.id) })} /></View>)}</>}
+    <Text style={{ color: t.text, fontWeight: 'bold' }}>{tr('AI privacy')}</Text>
+    <Text style={{ color: t.text }}>{tr('Local-only mode blocks external AI calls. Draft assistance previews the text before sending. Automatic completion is a desktop feature that sends drafts after a typing pause.')}</Text>
+    <Text style={{ color: t.text }}>{tr('The phone uses AI only when you tap a button, and asks first for an encrypted message. Automatic reply suggestions are a desktop setting.')}</Text>
+    {privacy && <><Text style={{ color: t.text }}>{tr('Local-only mode')}</Text><Switch accessibilityLabel={tr('Local-only mode')} value={privacy.localOnly} onValueChange={localOnly => savePrivacy({ ...privacy, localOnly })} />
+      {accounts.map(a => <View key={a.id}>
+        <Text style={{ color: t.text }}>{tr('Automatic completion for {email}', { email: a.email })}</Text>
+        <Switch disabled={privacy.localOnly} value={privacy.automaticAccounts.includes(a.id)} onValueChange={enabled => savePrivacy({ ...privacy, automaticAccounts: enabled ? [...privacy.automaticAccounts, a.id] : privacy.automaticAccounts.filter(id => id !== a.id) })} />
+        <Text style={{ color: t.text }}>{tr('Suggest replies as messages open for {email} (sends each opened message to the AI provider)', { email: a.email })}</Text>
+        <Switch disabled={privacy.localOnly} value={privacy.automaticReaderAccounts.includes(a.id)} onValueChange={enabled => savePrivacy({ ...privacy, automaticReaderAccounts: enabled ? [...privacy.automaticReaderAccounts, a.id] : privacy.automaticReaderAccounts.filter(id => id !== a.id) })} />
+      </View>)}</>}
     <Text style={{ color: t.text, fontWeight: 'bold' }}>Search coverage</Text>
     <Text style={{ color: t.text }}>Coverage is limited to retained messages. Backfill downloads bodies for the selected dates. Index limit: {coverage?.limit || 50000}.</Text>
     {coverage?.folders?.map((f: any) => <Text key={f.accountId + f.folder} style={{ color: t.textMuted }}>{accounts.find(a => a.id === f.accountId)?.email} / {f.folder}: {f.messages} summaries, {f.bodies} bodies; {f.oldest?.slice(0, 10)} — {f.newest?.slice(0, 10)}</Text>)}

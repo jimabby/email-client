@@ -75,6 +75,10 @@ function redeem(token) {
     folder: ticket.folder,
     inline: ticket.inline,
     limit: ticket.limit,
+    // The attachment list came from the decrypted message. Dropping this
+    // served the provider's raw part at the same index (the encrypted blob)
+    // once the decrypted copy had left memory.
+    pgp: ticket.pgp === true,
   };
 }
 

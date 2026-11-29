@@ -592,6 +592,43 @@ async function summarizeAttachmentWithAI({ filename, contentType, text }) {
   );
 }
 
+// Languages the reader can translate into. The model is given the name, never
+// a client-supplied string, so the target cannot smuggle in an instruction.
+const TRANSLATE_TARGETS = {
+  en: 'English', zh: 'Simplified Chinese', 'zh-tw': 'Traditional Chinese', ja: 'Japanese', ko: 'Korean',
+  es: 'Spanish', fr: 'French', de: 'German', pt: 'Portuguese', it: 'Italian', ru: 'Russian',
+};
+const TRANSLATE_MAX_CHARS = 20000;
+
+/** Split the model's "subject, blank line, body" reply. */
+function parseTranslation(output) {
+  const lines = String(output || '').replace(/\r\n/g, '\n').trim().split('\n');
+  const first = (lines[0] || '').replace(/^\s*(?:subject|主题|主旨|件名|제목)\s*[:：]\s*/i, '').trim();
+  const body = lines.slice(1).join('\n').replace(/^\n+/, '').trim();
+  // A reply with no line break is all body: the model dropped the subject.
+  return body ? { subject: first, text: body } : { subject: '', text: first };
+}
+
+/**
+ * Translate a message for the reader.
+ * @returns {Promise<{ subject: string, text: string, target: string, truncated: boolean }>}
+ */
+async function translateWithAI({ subject, text, target }) {
+  const code = String(target || 'en').toLowerCase();
+  const language = TRANSLATE_TARGETS[code];
+  if (!language) throw Object.assign(new Error('Unsupported language'), { status: 400 });
+  const body = String(text || '');
+  const output = await callEffective(
+    `Translate the email between <mail> tags into ${language}. Keep the meaning, tone, names, numbers, `
+      + 'addresses, and links exactly, and keep paragraph breaks. Reply in exactly this form and nothing else: '
+      + 'the translated subject on the first line, one blank line, then the translated body. '
+      + `Leave any passage already in ${language} as written. ${UNTRUSTED_NOTE}`,
+    fenceMail(`Subject: ${subject || ''}\n\n${body.slice(0, TRANSLATE_MAX_CHARS)}`),
+  );
+  if (output === null) throw new Error('No AI provider configured');
+  return { ...parseTranslation(output), target: code, truncated: body.length > TRANSLATE_MAX_CHARS };
+}
+
 // ─── AI Chat ──────────────────────────────────────────────────────────────────
 
 // Message content is attacker-controlled: anyone can email the user text that
@@ -720,7 +757,8 @@ async function suggestText(params) {
 module.exports = {
   DEFAULT_MODELS,
   MODEL_CHOICES,
-  _internals: { claudeParams },
+  _internals: { claudeParams, parseTranslation, TRANSLATE_TARGETS },
+  translateWithAI,
   modelFor,
   suggestText,
   streamSuggestion,

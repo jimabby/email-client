@@ -3,7 +3,8 @@ import * as Notifications from 'expo-notifications';
 import * as Device from 'expo-device';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { api } from './api';
-import { tr } from './i18n';
+import { tr, useLanguageStore } from './i18n';
+import { appLockEnabled } from './appLock';
 
 /**
  * Push notifications.
@@ -18,6 +19,41 @@ import { tr } from './i18n';
  */
 
 const TOKEN_KEY = 'hermes-push-token';
+const HIDE_CONTENT_KEY = 'hermes-push-hide-content';
+
+/**
+ * Should notifications leave out the sender and subject? A notification's
+ * text passes through Expo's service and Apple's or Google's push network,
+ * and shows on the lock screen. The server then sends a generic line instead
+ * ("New message"), and tapping it still opens the message. Always on while the
+ * app lock is: a lock that guards the app but not the lock screen guards little.
+ */
+export async function pushContentHidden(): Promise<boolean> {
+  if (await appLockEnabled().catch(() => false)) return true;
+  return (await AsyncStorage.getItem(HIDE_CONTENT_KEY).catch(() => null)) === 'true';
+}
+
+/** The user's own choice; the app lock overrides it while on. */
+export async function pushHideChoice(): Promise<boolean> {
+  return (await AsyncStorage.getItem(HIDE_CONTENT_KEY).catch(() => null)) === 'true';
+}
+
+export async function setPushContentHidden(hidden: boolean): Promise<void> {
+  await AsyncStorage.setItem(HIDE_CONTENT_KEY, String(hidden));
+  await refreshPushRegistration();
+}
+
+/**
+ * Tell the server this device's current preferences. Called when they change
+ * (the hide setting, the app lock, the language) for a device already registered.
+ */
+export async function refreshPushRegistration(): Promise<void> {
+  try {
+    const token = await AsyncStorage.getItem(TOKEN_KEY);
+    if (!token) return;
+    await api.registerDevice(token, Platform.OS, { privateContent: await pushContentHidden(), language: useLanguageStore.getState().language });
+  } catch { /* the next launch registers again */ }
+}
 
 // Show a banner even when the app is in the foreground. A mail client is one
 // of the few places where an arrival is worth interrupting the current screen
@@ -74,7 +110,7 @@ export async function registerForPush(): Promise<string | null> {
     const { data: token } = await Notifications.getExpoPushTokenAsync();
     if (!token) return null;
 
-    await api.registerDevice(token, Platform.OS);
+    await api.registerDevice(token, Platform.OS, { privateContent: await pushContentHidden(), language: useLanguageStore.getState().language });
     await AsyncStorage.setItem(TOKEN_KEY, token).catch(() => {});
     return token;
   } catch {

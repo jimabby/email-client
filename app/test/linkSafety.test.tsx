@@ -47,6 +47,16 @@ test('look-alike letters, bare addresses, and hidden hosts are flagged', () => {
   expect(hidden.host).toBe('evil.example');
 });
 
+test('hrefs written the way only a browser forgives are read the way a browser reads them', () => {
+  // Each of these opens evil.example; every one used to raise nothing.
+  for (const href of ['https:evil.example/login', 'https:/evil.example/login', 'https:\\\\evil.example/login', ' HTTPS:evil.example/login', 'https://evil.exa\tmple/login', 'ht\ntps://evil.example/']) {
+    const verdict = assessLink(href, 'https://paypal.com');
+    expect({ href, risks: verdict.risks, host: verdict.host }).toEqual({ href, risks: ['text-mismatch'], host: 'evil.example' });
+  }
+  expect(assessLink('https:\\\\www.paypal.com@evil.example/', 'Sign in').risks).toEqual(['hidden-host']);
+  expect(assessLink('https:192.168.4.20/', 'Update').risks).toEqual(['ip-address']);
+});
+
 test('the mobile sanitizer records each link\'s visible text for the press handler', () => {
   const { html } = sanitizeEmailHtml('<p><a href="https://evil.example/" data-link-text="forged">paypal<b>.com</b></a></p>', false);
   expect(html).toContain('data-link-text="paypal.com"');

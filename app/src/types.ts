@@ -51,6 +51,10 @@ export interface EmailBody {
   }[];
   /** Set when the backend opened the message with OpenPGP. */
   pgp?: PgpStatus | null;
+  /** With pgp.partial: text outside the signed or encrypted block. */
+  unprotectedText?: string;
+  /** A key learned from this message's Autocrypt header, or a changed one. */
+  keyEvent?: { learned?: string; changed?: string } | null;
 }
 
 /** What OpenPGP made of a message (mirrors the desktop type). */
@@ -66,6 +70,9 @@ export interface PgpStatus {
   locked?: boolean;
   /** Opened with the key on this phone; the backend never saw the plaintext. */
   onDevice?: boolean;
+  /** Only part of the message is inside the signed or encrypted block. */
+  partial?: boolean;
+  learned?: { learned?: string; changed?: string };
 }
 
 export interface DigestGroup {
