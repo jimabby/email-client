@@ -82,16 +82,20 @@ export default function ComposeScreen({ navigation, route }: Props) {
   useEffect(() => { if (checkRecipients) api.contacts().then(list => setKnownRecipients(list.map(c => c.email))).catch(() => {}); }, [checkRecipients]);
   const requestId = useRef(route.params.draft?.requestId || Crypto.randomUUID());
   const [attachments, setAttachments] = useState<DraftAttachment[]>(route.params.draft?.attachments || []);
+  const [pgpEncrypt, setPgpEncrypt] = useState(route.params.draft?.pgp?.encrypt === true || route.params.sensitive === true);
+  const [pgpSign, setPgpSign] = useState(route.params.draft?.pgp?.sign === true);
+  const sensitiveDraft = useRef(!!route.params.sensitive || !!route.params.draft?.sensitive || pgpEncrypt);
+  if (pgpEncrypt) sensitiveDraft.current = true;
   const [canLeave, setCanLeave] = useState(false);
   const [draftError, setDraftError] = useState('');
-  const persist = () => saveLocalDraft({ id: draftId.current, serverRef: serverRef.current, requestId: requestId.current, serverUrl: useAppStore.getState().serverUrl,
+  const persist = () => saveLocalDraft({ pgp: { encrypt: pgpEncrypt, sign: pgpSign || pgpEncrypt }, sensitive: sensitiveDraft.current, id: draftId.current, serverRef: serverRef.current, requestId: requestId.current, serverUrl: useAppStore.getState().serverUrl,
     ...threadHeaders, account, replyTo, to, cc, bcc, subject, body: text, attachments, savedAt: new Date().toISOString() });
   const latestPersist = useRef(persist); latestPersist.current = persist;
   useEffect(() => {
     if (canLeave) return;
     const timer = setTimeout(() => { latestPersist.current().then(() => setDraftError('')).catch(e => setDraftError(errorMessage(e))); }, 600);
     return () => clearTimeout(timer);
-  }, [to, cc, bcc, subject, text, attachments, canLeave]);
+  }, [to, cc, bcc, subject, text, attachments, canLeave, pgpEncrypt, pgpSign]);
   useEffect(() => {
     const listener = AppState.addEventListener('change', state => { if (state !== 'active' && !canLeave) latestPersist.current().catch(e => setDraftError(errorMessage(e))); });
     return () => listener.remove();
@@ -120,7 +124,7 @@ export default function ComposeScreen({ navigation, route }: Props) {
 
   const [followUpDays, setFollowUpDays] = useState(0);
   // OpenPGP: the toggle appears once this account's address has a key.
-  const [pgpEncrypt, setPgpEncrypt] = useState(false);
+
   const [pgpReady, setPgpReady] = useState<{ canSign: boolean; canEncrypt: boolean; missing: string[]; locked?: boolean } | null>(null);
   const [pgpCheck, setPgpCheck] = useState(0);
   const [findingKeys, setFindingKeys] = useState(false);
@@ -160,11 +164,11 @@ export default function ComposeScreen({ navigation, route }: Props) {
       if (deviceMode) {
         const ready = deviceReadiness(account.email, { to, cc, bcc }, publicKeys);
         setPgpReady({ canSign: true, canEncrypt: ready.canEncrypt, missing: ready.missing, locked: !isUnlocked(account.email) });
-        if (!ready.canEncrypt) setPgpEncrypt(false);
+        // Missing keys preserve encryption intent.
         return;
       }
       api.pgpReadiness({ from: account.email, to, cc, bcc })
-        .then(ready => { setPgpReady(ready); if (!ready.canEncrypt) setPgpEncrypt(false); })
+        .then(ready => { setPgpReady(ready); })
         .catch(() => setPgpReady(null));
     }, 500);
     return () => clearTimeout(timer);
@@ -251,6 +255,7 @@ export default function ComposeScreen({ navigation, route }: Props) {
       const warnings = sendChecks({ to, cc, bcc, text, attachmentCount: attachments.length, sender: account.email, checkRecipients, knownRecipients, originalRecipient: replyTo?.to?.join(', ') });
       if (warnings.length) { Alert.alert(tr('Check before sending'), warnings.join('\n\n'), [{ text: tr('Cancel') }, { text: tr('Send anyway'), onPress: () => { dispatch(sendAt, true, true); } }]); return; }
     }
+    if ((pgpEncrypt && !pgpReady?.canEncrypt) || (pgpSign && !pgpReady?.canSign)) { Alert.alert(tr('Encryption needs attention'), tr('Find the missing keys before sending this encrypted message.')); return; }
     setSending(true);
     try {
       await persist();
@@ -282,7 +287,7 @@ export default function ComposeScreen({ navigation, route }: Props) {
         sendAt: sendAt?.toISOString(),
         undoWindowSec: sendAt ? 0 : UNDO_WINDOW_SEC,
         followUpDays: followUpDays || undefined,
-        pgp: pgpEncrypt ? { encrypt: true, sign: true } : undefined,
+        pgp: pgpEncrypt || pgpSign ? { encrypt: pgpEncrypt, sign: pgpEncrypt || pgpSign } : undefined,
       };
       let result;
       try { result = await api.send(account.id, payload); }
@@ -358,7 +363,7 @@ export default function ComposeScreen({ navigation, route }: Props) {
         text,
         html: bodyHtml(),
         // Going to be encrypted: don't leave it readable in the provider's Drafts.
-        ...(pgpEncrypt ? { pgp: { encrypt: true } } : {}),
+        pgp: { encrypt: pgpEncrypt, sign: pgpSign || pgpEncrypt }, sensitive: sensitiveDraft.current,
       });
       serverRef.current = saved.ref;
       await persist();
@@ -390,7 +395,7 @@ export default function ComposeScreen({ navigation, route }: Props) {
           </View>
         ),
     });
-  }, [navigation, to, cc, bcc, subject, text, sending, followUpDays, pgpEncrypt, deviceMode, publicKeys, styles, t, tr]);
+  }, [navigation, to, cc, bcc, subject, text, sending, followUpDays, pgpEncrypt, pgpSign, deviceMode, publicKeys, styles, t, tr]);
 
   return (
     <KeyboardAvoidingView
@@ -474,24 +479,25 @@ export default function ComposeScreen({ navigation, route }: Props) {
               <Text style={styles.toolText}>{tr('Undo AI')}</Text>
             </TouchableOpacity>
           )}
-          {pgpReady?.canSign && (
+          {(pgpReady?.canSign || pgpEncrypt) && (
             <TouchableOpacity
               style={styles.tool}
-              disabled={!pgpReady.canEncrypt}
+              disabled={!pgpEncrypt && !pgpReady?.canEncrypt}
               // A locked key has to be unlocked before Encrypt means anything.
-              onPress={() => { if (!pgpEncrypt && pgpReady.locked) { setShowUnlock(true); return; } setPgpEncrypt(v => !v); }}
+              onPress={() => { if (pgpEncrypt) { Alert.alert(tr('Send without encryption?'), tr('Mail providers will be able to read this message.'), [{ text: tr('Cancel') }, { text: tr('Turn off encryption'), style: 'destructive', onPress: () => setPgpEncrypt(false) }]); return; } if (pgpReady?.locked) { setShowUnlock(true); return; } setPgpEncrypt(true); }}
               accessibilityRole="switch"
-              accessibilityState={{ checked: pgpEncrypt, disabled: !pgpReady.canEncrypt }}
-              accessibilityHint={pgpReady.canEncrypt
+              accessibilityState={{ checked: pgpEncrypt, disabled: !pgpReady?.canEncrypt }}
+              accessibilityHint={pgpReady?.canEncrypt
                 ? tr('Encrypt: only the recipients can read the subject, body, and attachments. Sender and recipients stay visible.')
-                : pgpReady.missing.length ? tr('No encryption key for {emails}', { emails: pgpReady.missing.join(', ') }) : tr('Add a recipient to encrypt')}
+                : (pgpReady?.missing || []).length ? tr('No encryption key for {emails}', { emails: (pgpReady?.missing || []).join(', ') }) : tr('Add a recipient to encrypt')}
             >
-              <Text style={pgpEncrypt ? styles.toolActive : [styles.toolText, !pgpReady.canEncrypt && { opacity: 0.4 }]}>
+              <Text style={pgpEncrypt ? styles.toolActive : [styles.toolText, !pgpReady?.canEncrypt && { opacity: 0.4 }]}>
                 🔒 {tr('Encrypt')}
               </Text>
             </TouchableOpacity>
           )}
-          {pgpReady?.canSign && pgpReady.missing.length > 0 && (
+          {(pgpReady?.canSign || pgpSign) && !deviceMode && <TouchableOpacity disabled={pgpEncrypt} style={styles.tool} accessibilityRole="switch" accessibilityLabel="Sign message" accessibilityState={{ checked: pgpSign || pgpEncrypt }} onPress={() => setPgpSign(!pgpSign)}><Text style={pgpSign || pgpEncrypt ? styles.toolActive : styles.toolText}>Sign</Text></TouchableOpacity>}
+          {pgpReady?.canSign && (pgpReady?.missing || []).length > 0 && (
             <TouchableOpacity
               style={styles.tool}
               disabled={findingKeys}

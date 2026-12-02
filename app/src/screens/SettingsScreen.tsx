@@ -1,3 +1,4 @@
+import axios from 'axios';
 import { RecoverySettings } from '../components/RecoverySettings';
 import { DeviceKeySettings } from '../components/DeviceKeySettings';
 import { useEffect, useMemo, useState } from 'react';
@@ -30,7 +31,7 @@ const LANGUAGE_OPTIONS: { value: LanguagePreference; label: string }[] = [
 ];
 
 export default function SettingsScreen({ navigation }: Props) {
-  const { serverUrl, apiToken, setServerUrl, setApiToken } = useAppStore();
+  const { serverUrl, apiToken, setConnection } = useAppStore();
   const { t, ui, preference, setPreference } = useTheme();
   const styles = useMemo(() => makeStyles(t, ui), [t, ui]);
   const tr = useTr();
@@ -62,6 +63,8 @@ export default function SettingsScreen({ navigation }: Props) {
   const graceLabel = (seconds: GraceSeconds) => seconds === 0 ? tr('Immediately') : seconds === 60 ? tr('After 1 minute') : tr('After 5 minutes');
 
   const [url, setUrl] = useState(serverUrl);
+  const [pairCode, setPairCode] = useState('');
+  const [pairBusy, setPairBusy] = useState(false);
   const [token, setToken] = useState(apiToken);
   const [testing, setTesting] = useState(false);
   const [status, setStatus] = useState<{ ok: boolean; msg: string } | null>(null);
@@ -77,13 +80,26 @@ export default function SettingsScreen({ navigation }: Props) {
       .catch(() => setAiConfigured(null));
   }, [serverUrl]);
 
+  const pairDevice = async () => {
+    setPairBusy(true); setStatus(null);
+    try {
+      const origin = new URL(/^https?:\/\//i.test(url.trim()) ? url.trim() : 'https://' + url.trim());
+      if (origin.protocol !== 'https:' && !(origin.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(origin.hostname))) throw new Error('Pairing requires HTTPS.');
+      if (origin.username || origin.password || origin.search || origin.hash || origin.pathname !== '/') throw new Error('Enter the server origin only.');
+      const { data } = await axios.post(origin.origin + '/api/pair/redeem', { code: pairCode }, { timeout: 15000 });
+      if (!/^hermes_[a-f0-9]{64}$/.test(data.token)) throw new Error('Invalid pairing response.');
+      await setConnection(origin.origin, data.token); setToken(data.token); setUrl(origin.origin); setPairCode('');
+      setStatus({ ok: true, msg: 'Device paired. Open Accounts to load this server.' });
+    } catch (e) { setStatus({ ok: false, msg: errorMessage(e) }); } finally { setPairBusy(false); }
+  };
+
   const save = async () => {
-    await Promise.all([setServerUrl(url), setApiToken(token)]);
+    await setConnection(url, token);
     setStatus({ ok: true, msg: tr('Saved') });
   };
 
   const test = async () => {
-    await Promise.all([setServerUrl(url), setApiToken(token)]);
+    await setConnection(url, token);
     setTesting(true);
     setStatus(null);
     try {
@@ -138,6 +154,9 @@ export default function SettingsScreen({ navigation }: Props) {
         style={styles.input}
       />
 
+      <Text style={[styles.label, { marginTop: 20 }]}>One-use pairing code</Text>
+      <TextInput accessibilityLabel="Pairing code" style={styles.input} value={pairCode} onChangeText={setPairCode} autoCapitalize="none" autoCorrect={false} placeholder="Code from server settings" placeholderTextColor={t.textFaint} />
+      <TouchableOpacity disabled={pairBusy || !pairCode || !url} onPress={pairDevice} style={{ paddingVertical: 14 }}><Text style={{ color: t.accent }}>{pairBusy ? 'Pairing?' : 'Pair this device'}</Text></TouchableOpacity>
       <Text style={[styles.label, { marginTop: 20 }]}>{tr('API token')}</Text>
       <Text style={styles.help}>
         {tr("Use a device token created in desktop Settings → Privacy & Appearance → Device access. It is kept in the phone's encrypted credential storage.")}

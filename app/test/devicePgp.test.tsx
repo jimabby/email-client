@@ -16,6 +16,7 @@ import PostalMime from 'postal-mime';
 import {
   importDeviceKey, listDeviceKeys, removeDeviceKey, unlockDeviceKeys, lockDeviceKeys, isUnlocked,
   decryptPayload, buildEncryptedMessage, deviceReadiness, DeviceKeyLockedError,
+  exportRecoveryKeys, restoreRecoveryKeys,
 } from '../src/devicePgp';
 import { encodeWords, encodeAddressList, splitAddresses, base64ToBytes, bytesToBase64 } from '../src/mime';
 
@@ -29,6 +30,19 @@ const fixture = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'test/fixtur
 const friendKey = [{ email: 'friend@example.org', publicKey: fixture.friendPublicKey }];
 
 beforeEach(() => { lockDeviceKeys(); });
+
+test('recovery previews protected device keys, preserves existing keys and never exports unlocked armor', async () => {
+  await importDeviceKey(fixture.meLockedPrivateKey, fixture.passphrase);
+  const entries = await exportRecoveryKeys();
+  expect(entries.length).toBeGreaterThan(0);
+  expect((await openpgp.readPrivateKey({ armoredKey: entries[0].armored })).isDecrypted()).toBe(false);
+  const before = new Map(mockKeychain);
+  await restoreRecoveryKeys(entries, true);
+  expect(mockKeychain).toEqual(before);
+  await restoreRecoveryKeys(entries);
+  expect(mockKeychain).toEqual(before);
+  await expect(restoreRecoveryKeys([{ email: 'me@example.com', armored: fixture.mePrivateKeyUnlocked }])).rejects.toThrow(/protected device keys/);
+});
 
 test('a key must arrive passphrase-protected, and the passphrase must be right', async () => {
   await expect(importDeviceKey(fixture.mePrivateKeyUnlocked, 'x')).rejects.toThrow(/with a passphrase/);

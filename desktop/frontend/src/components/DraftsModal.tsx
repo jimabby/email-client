@@ -56,7 +56,7 @@ export function DraftsModal() {
     if (!draft) return
     close()
     openCompose({
-      accountId: draft.accountId,
+      accountId: draft.accountId, pgp: draft.pgp, sensitive: draft.sensitive,
       to: draft.to,
       cc: draft.cc,
       bcc: draft.bcc,

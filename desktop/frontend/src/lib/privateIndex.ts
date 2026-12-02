@@ -39,6 +39,11 @@ function state(): IndexState {
   return value && Array.isArray(value.messages) ? value : empty()
 }
 
+let activeAccounts: Set<string> | null = null
+export async function retainAccounts(ids: string[]) {
+  activeAccounts = new Set(ids)
+  await updatePrivate<IndexState>(STORE, s => ({ ...empty(), ...s, messages: (s?.messages || []).filter(m => activeAccounts!.has(m.accountId)) }))
+}
 export function isIndexEnabled(): boolean { return state().enabled !== false }
 export function indexedCount(): number { return state().messages.length }
 
@@ -53,7 +58,7 @@ export async function clearIndex(): Promise<void> {
 
 /** Remember a message opened decrypted, so a later search can find it. */
 export async function rememberDecrypted(email: Pick<EmailSummary, 'accountId' | 'id' | 'folder' | 'date'>, body: EmailBody): Promise<void> {
-  if (!isIndexEnabled()) return
+  if (!isIndexEnabled() || (activeAccounts && !activeAccounts.has(email.accountId))) return
   const text = (body.text || (body.html ? htmlToText(body.html) : '')).replace(/\s+/g, ' ').trim().slice(0, MAX_TEXT)
   const entry: IndexedMessage = {
     accountId: email.accountId, id: email.id, folder: email.folder,
@@ -63,7 +68,7 @@ export async function rememberDecrypted(email: Pick<EmailSummary, 'accountId' | 
   }
   await updatePrivate<IndexState>(STORE, current => {
     const s = current && Array.isArray(current.messages) ? current : empty()
-    if (s.enabled === false) return s
+    if (s.enabled === false || (activeAccounts && !activeAccounts.has(entry.accountId))) return s
     const messages = s.messages.filter(m => !(m.accountId === entry.accountId && m.id === entry.id))
     messages.push(entry)
     // Oldest-indexed first out.
@@ -99,6 +104,7 @@ export function searchIndexed(query: string, opts: { accountId?: string | null; 
     .filter(Boolean)
   if (!terms.length) return []
   return state().messages
+    .filter(m => (!activeAccounts || activeAccounts.has(m.accountId)))
     .filter(m => (!opts.accountId || m.accountId === opts.accountId) && (!opts.folder || m.folder === opts.folder))
     .filter(m => {
       const hay = fold([m.subject, m.from, m.to.join(' '), m.text].join('\n'))

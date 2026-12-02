@@ -140,8 +140,8 @@ export default function ViewerScreen({ navigation, route }: Props) {
           }
         }
         if (active) { setBody(b); setDeviceAttachments(decrypted); }
-        // Mark read on the server (best-effort; the list already shows it read).
-        api.markRead(account.id, email.id, email.folder).catch(() => {});
+        // Online reads are marked by the server; retain an offline read for later.
+        if ((b as EmailBody & { offline?: boolean }).offline) api.markRead(account.id, email.id, email.folder).catch(() => {});
       } catch (err) {
         if (active) setError(errorMessage(err));
       } finally {
@@ -322,7 +322,7 @@ export default function ViewerScreen({ navigation, route }: Props) {
   };
 
   const forward = () => {
-    navigation.navigate('Compose', {
+    navigation.navigate('Compose', { sensitive: !!body?.pgp?.encrypted,
       account,
       prefill: {
         subject: `Fwd: ${email.subject.replace(/^fwd:\s*/i, '')}`,
@@ -478,7 +478,7 @@ export default function ViewerScreen({ navigation, route }: Props) {
                   <TouchableOpacity
                     key={i}
                     style={styles.replyChip}
-                    onPress={() => navigation.navigate('Compose', {
+                    onPress={() => navigation.navigate('Compose', { sensitive: !!body?.pgp?.encrypted,
                       account,
                       replyTo: email,
                       prefill: { body: reply },
@@ -623,7 +623,7 @@ export default function ViewerScreen({ navigation, route }: Props) {
         <View style={styles.actionBar}>
           <TouchableOpacity
             style={styles.replyBtn}
-            onPress={() => navigation.navigate('Compose', { account, replyTo: email })}
+            onPress={() => navigation.navigate('Compose', { sensitive: !!body?.pgp?.encrypted, account, replyTo: email })}
           >
             <Text style={styles.replyText}>{tr('Reply')}</Text>
           </TouchableOpacity>

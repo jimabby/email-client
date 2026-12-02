@@ -1,5 +1,9 @@
 const express = require('express');
 const router = express.Router();
+router.get('/activity', (req, res) => res.json(require('../services/aiActivityService').list()));
+router.delete('/activity', (req, res) => { require('../services/aiActivityService').clear(); res.json({ success: true }); });
+router.use((req, res, next) => require('../services/aiActivityService').context.run({ feature: req.path.replace(/^\//, ''), accountId: typeof req.body?.accountId === 'string' ? req.body.accountId : null }, next));
+
 const {
   streamSuggestion, suggestText, streamChat, listGeminiModels, rankEmailsWithAI, summarizeThreadWithAI,
   generateSmartReplies, extractActionsWithAI, summarizeAttachmentWithAI, translateWithAI, MODEL_CHOICES, DEFAULT_MODELS, modelFor,
@@ -43,6 +47,7 @@ router.use((req, res, next) => {
   // A request the user did not ask for: a client sending text by itself.
   // Each kind has its own per-account opt-in, and encrypted mail never goes.
   if (req.body?.automatic === true) {
+    if (req.body.encrypted === true || req.body.sensitive === true) return res.status(403).json({ error: 'Protected content requires explicit approval for AI.' });
     const accountId = req.body.accountId;
     if (path === '/suggest' || path === '/suggest-text') {
       if (req.body.mode !== 'complete' || !privacy.automaticAccounts.includes(accountId)) {

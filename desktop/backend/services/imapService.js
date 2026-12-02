@@ -610,9 +610,10 @@ async function fetchEmailBody(account, uid, folder = 'INBOX') {
         : (parsed.references || ''),
       // The topmost Authentication-Results line, which the receiving server
       // wrote; mailparser's map can hand back a lower one the sender forged.
-      authentication: authResults.summarize(
+      authentication: authResults.summarizeTrusted(
         rawHeader(parsed, 'authentication-results'),
         parsed.from?.text,
+        account.trustedAuthservIds || [],
       ),
       calendarInvite: calendarText ? calendar.parseInvite(calendarText) : null,
       // RFC 2369 / 8058 — what one-click unsubscribe needs.
@@ -785,6 +786,7 @@ async function sendEmail(account, email) {
   // so replies to it thread against the copy the user can see.
   const options = {
     ...messageOptions(account, email),
+    ...(email.smtpRecipients ? { envelope: { from: resolveFrom(account, email.sendAs).address, to: email.smtpRecipients } } : {}),
     messageId: `<${crypto.randomUUID()}@${domain}>`,
     date: new Date(),
   };
@@ -806,7 +808,8 @@ async function sendEmail(account, email) {
  * Send a prebuilt RFC 822 message (PGP/MIME). The envelope carries every
  * recipient, Bcc included; the headers on the wire do not name Bcc.
  */
-async function sendRaw(account, { rawForSmtp, raw, envelope }) {
+async function sendRaw(account, { rawForSmtp, raw, envelope }, email = {}) {
+  if (email.smtpRecipients) envelope = { ...envelope, to: email.smtpRecipients };
   const transporter = getTransporter(account);
   const info = await transporter.sendMail({ envelope, raw: rawForSmtp });
   if (shouldSaveSentCopy(account)) {

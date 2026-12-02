@@ -32,6 +32,11 @@ const MAX_MESSAGES = 1000;
 const empty = (): IndexState => ({ version: 1, enabled: true, messages: [] });
 const fold = (s: string) => s.normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase();
 
+let activeAccounts: Set<string> | null = null;
+export async function retainAccounts(ids: string[]) {
+  activeAccounts = new Set(ids);
+  await sealedStore(STORE, empty, s => { s.messages = s.messages.filter(m => activeAccounts!.has(m.accountId)); }, true);
+}
 export async function isIndexEnabled(): Promise<boolean> {
   return sealedStore(STORE, empty, s => s.enabled !== false, false).catch(() => false);
 }
@@ -59,7 +64,7 @@ export async function indexDecrypted(email: Pick<EmailSummary, 'accountId' | 'id
     indexedAt: new Date().toISOString(),
   };
   await sealedStore(STORE, empty, s => {
-    if (s.enabled === false) return;
+    if (s.enabled === false || (activeAccounts && !activeAccounts.has(entry.accountId))) return;
     s.messages = s.messages.filter(m => !(m.accountId === entry.accountId && m.id === entry.id));
     s.messages.push(entry);
     // Oldest-indexed first out.
@@ -89,6 +94,7 @@ export async function searchIndexed(query: string, opts: { accountId?: string; f
   if (!terms.length) return [];
   const messages = await sealedStore(STORE, empty, s => s.messages, false).catch(() => [] as IndexedMessage[]);
   return messages
+    .filter(m => !activeAccounts || activeAccounts.has(m.accountId))
     .filter(m => (!opts.accountId || m.accountId === opts.accountId) && (!opts.folder || m.folder === opts.folder))
     .filter(m => {
       const hay = fold([m.subject, m.from, m.to.join(' '), m.text].join('\n'));

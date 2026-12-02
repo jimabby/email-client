@@ -239,7 +239,7 @@ export function EmailViewer() {
     ? {
         id: selectedEmail!.id, folder: selectedEmail!.folder,
         from: body.from, to: body.to, subject: body.subject, date: body.date, html: body.html, text: body.text,
-        messageId: body.messageId, references: body.references, threadId: body.threadId,
+        messageId: body.messageId, references: body.references, threadId: body.threadId, pgp: body.pgp,
       }
     : undefined
 
@@ -515,7 +515,7 @@ export function EmailViewer() {
       accountId: selectedEmail.accountId,
       subject: `Fwd: ${selectedEmail.subject.replace(/^Fwd:\s*/i, '')}`,
       body: `${header}<blockquote>${quoted}</blockquote>`,
-      attachments: forwardedAttachments,
+      attachments: forwardedAttachments, sensitive: !!body?.pgp?.encrypted, pgp: body?.pgp?.encrypted ? { encrypt: true, sign: true } : undefined,
     })
   }
 

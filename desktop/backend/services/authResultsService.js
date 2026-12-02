@@ -127,4 +127,14 @@ function summarize(headerValue, fromHeader) {
   };
 }
 
-module.exports = { parseAuthResults, summarize, _internals: { domainOf, domainMatches } };
+// A header is evidence only when the receiving service is explicitly trusted.
+// IMAP hosts are not implicitly authentication authorities. Administrators may
+// configure exact authserv-ids only after verifying the provider strips spoofed headers.
+function summarizeTrusted(headerValue, fromHeader, trustedIds = []) {
+  const id = String(headerValue || '').split(';')[0].trim().toLowerCase();
+  const trusted = /^[a-z0-9.-]+$/.test(id) && trustedIds.some(value => String(value).toLowerCase() === id);
+  if (!trusted) return { ...summarize('', fromHeader), trusted: false,
+    detail: 'No result from a configured authentication authority. Verify the sender and encryption key independently.' };
+  return { ...summarize(headerValue, fromHeader), trusted: true, authority: id };
+}
+module.exports = { parseAuthResults, summarize, summarizeTrusted, _internals: { domainOf, domainMatches } };

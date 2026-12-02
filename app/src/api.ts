@@ -1,3 +1,7 @@
+import { projectMailboxActions } from '../../shared/mailboxQueue';
+import { mailboxActions } from './mailboxActions';
+import { retainAccounts } from './privateIndex';
+import { retainCachedAccounts } from './offline';
 import { cachedRead } from './offline';
 import axios from 'axios';
 import { Linking } from 'react-native';
@@ -21,7 +25,7 @@ function client() {
     const cacheable = url === '/auth/accounts' || url === '/emails/unified' || /^\/emails\/[^/]+(?:\/folders|\/message\/[^/]+)?$/.test(url);
     if (!cacheable || /outbox|sync-status|devices|shared-drafts|snoozed|followups|rules|screener|digest|pgp/.test(url)) return originalGet(url, config);
     return cachedRead(JSON.stringify([url, config?.params || {}]), () => originalGet(url, config).then(r => r.data))
-      .then(data => ({ data, status: 200, statusText: 'OK', headers: {}, config: config || {} }));
+      .then(async data => ({ data: data?.emails ? { ...data, emails: projectMailboxActions(data.emails, await mailboxActions.list()) } : data, status: 200, statusText: 'OK', headers: {}, config: config || {} }));
   }) as typeof instance.get;
   return instance;
 }
@@ -43,6 +47,11 @@ export interface AiPrivacy {
 }
 
 export const api = {
+  recoverySnapshot: () => client().get('/recovery/snapshot').then(r => r.data),
+  recoveryPreview: (data: unknown) => client().post('/recovery/preview', data).then(r => r.data),
+  recoveryRestore: (data: unknown, confirmation: string) => client().post('/recovery/restore', { data, confirmation }).then(r => r.data),
+  aiActivity: () => client().get<any[]>('/ai/activity').then(r => r.data),
+  clearAiActivity: () => client().delete('/ai/activity'),
   contacts: () => client().get<{ email: string }[]>('/emails/contacts', { params: { limit: 100 } }).then(r => r.data),
   aiPrivacy: () => client().get<AiPrivacy>('/ai/privacy').then(r => ({ ...r.data, automaticReaderAccounts: r.data.automaticReaderAccounts || [] })),
   saveAiPrivacy: (value: AiPrivacy) => client().put('/ai/privacy', value),
@@ -64,7 +73,7 @@ export const api = {
   health: () => client().get<{ status: string; authenticated: boolean; scope?: 'admin' | 'full' | 'mail' | 'read' }>('/auth-check').then((r) => r.data),
 
   listAccounts: () =>
-    client().get<Account[]>('/auth/accounts').then((r) => r.data),
+    client().get<Account[]>('/auth/accounts').then(async r => { await retainAccounts(r.data.map(a => a.id)); await retainCachedAccounts(r.data.map(a => a.id)); return r.data; }),
 
   // ─── Adding and reconnecting accounts ─────────────────────────────────────
   // The server tests the connection before saving anything, so a typo in a
@@ -108,25 +117,13 @@ export const api = {
       .then((r) => r.data),
 
   markRead: (accountId: string, emailId: string, folder?: string) =>
-    client()
-      .post(`/emails/${accountId}/message/${encodeURIComponent(emailId)}/read`, {}, {
-        params: folder ? { folder } : {},
-      })
-      .then((r) => r.data),
+    mailboxActions.enqueue({ accountId, emailId, kind: 'read', folder: folder || 'INBOX' }),
 
   markUnread: (accountId: string, emailId: string, folder?: string) =>
-    client()
-      .post(`/emails/${accountId}/message/${encodeURIComponent(emailId)}/unread`, {}, {
-        params: folder ? { folder } : {},
-      })
-      .then((r) => r.data),
+    mailboxActions.enqueue({ accountId, emailId, kind: 'unread', folder: folder || 'INBOX' }),
 
   move: (accountId: string, emailId: string, targetFolder: string, sourceFolder?: string) =>
-    client()
-      .post(`/emails/${accountId}/message/${encodeURIComponent(emailId)}/move`, { folder: targetFolder }, {
-        params: sourceFolder ? { folder: sourceFolder } : {},
-      })
-      .then((r) => r.data),
+    mailboxActions.enqueue({ accountId, emailId, kind: 'move', folder: sourceFolder || 'INBOX', value: targetFolder }),
 
   snooze: (accountId: string, emailId: string, until: string, email: EmailSummary, folder?: string) =>
     client()
@@ -139,11 +136,7 @@ export const api = {
     client().get<{ emailId: string; accountId: string }[]>('/emails/snoozed').then((r) => r.data),
 
   star: (accountId: string, emailId: string, starred: boolean, folder?: string) =>
-    client()
-      .post(`/emails/${accountId}/message/${encodeURIComponent(emailId)}/star`, { starred }, {
-        params: folder ? { folder } : {},
-      })
-      .then((r) => r.data),
+    mailboxActions.enqueue({ accountId, emailId, kind: 'star', folder: folder || 'INBOX', value: starred }),
 
   /** Moves to Trash; `undoId` addresses it there (null = deleted for good). */
   delete: (accountId: string, emailId: string, folder?: string) =>
@@ -279,7 +272,7 @@ export const api = {
     accountId: string,
     data: { inReplyTo?: string; references?: string; replyToEmailId?: string; replyToFolder?: string; draftId?: string; replaceRef?: any; to?: string; cc?: string; bcc?: string; subject?: string; text?: string; html?: string; attachments?: { filename: string; contentType: string; content: string }[];
       /** Store the provider copy encrypted to your own key. */
-      pgp?: { encrypt: boolean } }
+      sensitive?: boolean; pgp?: { encrypt: boolean; sign?: boolean } }
   ) => client().post<{ ref: any }>(`/emails/${accountId}/drafts`, data).then((r) => r.data),
 
   // Real per-folder unread totals from the provider.

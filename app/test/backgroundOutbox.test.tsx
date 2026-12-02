@@ -1,3 +1,4 @@
+jest.mock('../src/mailboxActions', () => ({ mailboxActions: { flush: jest.fn(async () => {}), list: jest.fn(async () => []) } }));
 /// <reference types="jest" />
 jest.mock('expo-background-task', () => ({
   BackgroundTaskResult: { Success: 1, Failed: 2 },

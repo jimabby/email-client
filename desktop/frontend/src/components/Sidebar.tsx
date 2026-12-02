@@ -278,7 +278,7 @@ export function Sidebar() {
     const account = accounts.find(a => a.id === id)
     const ok = await confirmDialog({
       title: t('Remove this account?'),
-      body: t('{account} will be disconnected from Hermes. The mailbox itself is untouched and can be added again later.', { account: account?.email || t('This account') }),
+      body: t('{account} will be disconnected from Hermes. Cached search content will be removed. Unsent drafts remain available for recovery. The mailbox itself is untouched.', { account: account?.email || t('This account') }),
       confirmLabel: t('Remove'),
       danger: true,
     })
@@ -308,9 +308,9 @@ export function Sidebar() {
   // Messages held in the renderer because the backend was unreachable count
   // toward the badge too — from the user's side they are equally unsent.
   const pendingOutbox = outbox.filter(i =>
-    i.status === 'pending' || i.status === 'retrying' || i.status === 'failed' || i.status === 'sending'
+    i.status === 'pending' || i.status === 'retrying' || i.status === 'failed' || i.status === 'partial' || i.status === 'uncertain' || i.status === 'sending'
   ).length + parkedCount
-  const failedOutbox = outbox.filter(i => i.status === 'failed').length + parkedCount
+  const failedOutbox = outbox.filter(i => ['failed', 'partial', 'uncertain'].includes(i.status)).length + parkedCount
 
   const snoozedCount = (accountId: string) =>
     snoozes.filter(s => s.accountId === accountId).length

@@ -1,3 +1,5 @@
+import { MailControls } from './MailControls'
+import { AiActivity } from './AiActivity'
 import { RecoverySettings } from './RecoverySettings'
 import { EncryptionSettings } from './EncryptionSettings'
 import { CategoryOverrides } from './CategoryOverrides'
@@ -10,7 +12,7 @@ import { accountsApi, aiApi, emailsApi } from '../api/client'
 import type { Account, Alias, MailTemplate } from '../types/email'
 import { useT, useLanguageStore, LANGUAGE_NAMES, type LanguagePreference } from '../lib/i18n'
 
-type Tab = 'imap' | 'gmail' | 'outlook' | 'ai' | 'signature' | 'productivity' | 'notifications' | 'privacy' | 'security' | 'away'
+type Tab = 'imap' | 'gmail' | 'outlook' | 'ai' | 'signature' | 'productivity' | 'notifications' | 'privacy' | 'security' | 'away' | 'recovery'
 
 const IMAP_PRESETS: Record<string, { imapHost: string; imapPort: number; smtpHost: string; smtpPort: number }> = {
   'Gmail (App Password)': { imapHost: 'imap.gmail.com', imapPort: 993, smtpHost: 'smtp.gmail.com', smtpPort: 587 },
@@ -181,6 +183,7 @@ export function AccountModal() {
     { id: 'signature' as Tab, label: t('Signature'), sub: t('Email footer') },
     { id: 'productivity' as Tab, label: t('Rules & Templates'), sub: t('Automate mail') },
     { id: 'notifications' as Tab, label: t('Notifications'), sub: t('VIPs, quiet hours') },
+    { id: 'recovery' as Tab, label: 'Connection & Recovery', sub: 'Devices, sync, backups' },
     { id: 'privacy' as Tab, label: t('Privacy & Appearance'), sub: t('Tracking, theme, language') },
     { id: 'security' as Tab, label: t('Encryption'), sub: t('OpenPGP keys') },
     { id: 'away' as Tab, label: t('Away & Import/Export'), sub: t('Auto-reply, backup') },
@@ -188,7 +191,7 @@ export function AccountModal() {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 backdrop-blur-md p-4 animate-fade">
-      <div className="glass-elevated rounded-3xl w-[600px] max-h-[90vh] flex flex-col overflow-hidden animate-rise">
+      <div className="glass-elevated rounded-3xl settings-shell w-[min(900px,96vw)] max-h-[90vh] flex flex-col overflow-hidden animate-rise">
         <div className="flex items-center justify-between px-6 py-4 border-b border-line ">
           <h2 className="text-base font-semibold text-ink ">{t('Settings')}</h2>
           <button onClick={() => setShowAccountModal(false)} aria-label={t('Close')} className="btn-ghost w-8 h-8 flex items-center justify-center">
@@ -197,12 +200,13 @@ export function AccountModal() {
         </div>
 
         {/* Body: left nav + right content */}
-        <div className="flex flex-1 min-h-0">
+        <div className="settings-body flex flex-1 min-h-0">
+          <select className="settings-select field" aria-label="Settings section" value={tab} onChange={e => setTab(e.target.value as Tab)}>{tabs.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</select>
           {/* Left nav */}
-          <div className="w-44 flex-shrink-0 border-r border-line/40 p-2 flex flex-col gap-0.5">
+          <div className="settings-nav w-52 flex-shrink-0 border-r border-line/40 p-2 flex flex-col gap-0.5">
             <div className="text-[9px] font-bold text-ink-3 uppercase tracking-widest px-2 py-1.5">{t('Add Account')}</div>
             {tabs.filter(item => ['imap','gmail','outlook'].includes(item.id)).map(item => (
-              <button key={item.id} onClick={() => setTab(item.id)}
+              <button aria-current={tab === item.id ? "page" : undefined} key={item.id} onClick={() => setTab(item.id)}
                 className={`w-full flex flex-col items-start px-3 py-2 rounded-lg text-left transition-colors
                   ${tab === item.id
                     ? 'bg-ink/8 text-ink font-medium'
@@ -214,8 +218,8 @@ export function AccountModal() {
               </button>
             ))}
             <div className="mt-2 mb-0.5 text-[10px] font-semibold text-ink-3 uppercase tracking-[0.08em] px-2 py-1.5">{t('Preferences')}</div>
-            {tabs.filter(item => ['ai','signature','productivity','notifications','privacy','security','away'].includes(item.id)).map(item => (
-              <button key={item.id} onClick={() => setTab(item.id)}
+            {tabs.filter(item => ['ai','signature','productivity','notifications','privacy','security','recovery','away'].includes(item.id)).map(item => (
+              <button aria-current={tab === item.id ? "page" : undefined} key={item.id} onClick={() => setTab(item.id)}
                 className={`w-full flex items-center gap-2 px-3 py-2 rounded-lg text-left transition-colors
                   ${tab === item.id
                     ? 'bg-ink/8 text-ink font-medium'
@@ -229,7 +233,7 @@ export function AccountModal() {
           </div>
 
           {/* Right content */}
-          <div className="flex-1 overflow-y-auto p-6">
+          <div className="settings-content flex-1 min-w-0 overflow-y-auto p-6">
           {tab === 'imap' && (
             <form onSubmit={handleImapSubmit} className="space-y-4">
               <div>
@@ -559,9 +563,11 @@ export function AccountModal() {
               {aiConfigured && aiProvider && <AiModelPicker provider={aiProvider} />}
             </div>
           )}
+          {tab === 'recovery' && <RecoverySettings />}
           {tab === 'privacy' && (
             <div className="space-y-6">
-              <RecoverySettings />
+              <MailControls section="privacy" />
+              <AiActivity />
               <section>
                 <h3 className="text-[15px] font-semibold text-ink mb-1 tracking-[-0.01em]">{t('Contact pictures')}</h3>
                 <p className="text-[12.5px] text-ink-3 mb-4 leading-relaxed">

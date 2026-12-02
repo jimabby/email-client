@@ -85,7 +85,7 @@ export function ComposeModal() {
   const completionAccount = useRef(accountId)
   completionAccount.current = accountId
   const completionAllowed = useRef(false)
-  completionAllowed.current = !aiPrivacy.localOnly && (aiPrivacy.automaticAccounts || []).includes(accountId)
+  completionAllowed.current = !composeData?.sensitive && !composeData?.replyTo?.pgp?.encrypted && !aiPrivacy.localOnly && (aiPrivacy.automaticAccounts || []).includes(accountId)
   useEffect(() => { aiApi.privacy().then(setAiPrivacy).catch(() => {}) }, [accountId])
   // Restored drafts and forwards arrive with their attachment bytes already
   // in hand; newly picked files are read lazily at send time.
@@ -98,8 +98,11 @@ export function ComposeModal() {
   // "Remind me if nobody replies" — 0 is off.
   const [followUpDays, setFollowUpDays] = useState(0)
   // OpenPGP. The controls only appear once the sending address has a key.
-  const [pgpEncrypt, setPgpEncrypt] = useState(false)
-  const [pgpSign, setPgpSign] = useState(false)
+  const [pgpEncrypt, setPgpEncrypt] = useState(composeData?.pgp?.encrypt === true || composeData?.replyTo?.pgp?.encrypted === true)
+  const [pgpSign, setPgpSign] = useState(composeData?.pgp?.sign === true)
+  const sensitiveDraft = useRef(!!composeData?.sensitive || !!composeData?.replyTo?.pgp?.encrypted || pgpEncrypt)
+  if (pgpEncrypt) sensitiveDraft.current = true
+  completionAllowed.current = completionAllowed.current && !sensitiveDraft.current
   const [pgpReady, setPgpReady] = useState<{ canSign: boolean; canEncrypt: boolean; missing: string[]; locked?: boolean } | null>(null)
   const [pgpCheck, setPgpCheck] = useState(0)
   const [findingKeys, setFindingKeys] = useState(false)
@@ -214,6 +217,13 @@ export function ComposeModal() {
     },
   })
 
+  useEffect(() => {
+    if (pgpEncrypt || composeData?.sensitive || composeData?.replyTo?.pgp?.encrypted || aiPrivacy.localOnly) {
+      if (smartTimerRef.current) window.clearTimeout(smartTimerRef.current)
+      smartAbortRef.current?.abort(); setSmartCompletion('')
+    }
+  }, [pgpEncrypt, composeData?.sensitive, composeData?.replyTo?.pgp?.encrypted, aiPrivacy.localOnly])
+
   // Keep refs read by the editor's stable closures in sync with live state.
   useEffect(() => { smartCompletionRef.current = smartCompletion }, [smartCompletion])
   useEffect(() => { subjectRef.current = subject }, [subject])
@@ -323,9 +333,7 @@ export function ComposeModal() {
       pgpApi.readiness({ from: pgpFrom, to, cc, bcc })
         .then(ready => {
           setPgpReady(ready)
-          // Never leave Encrypt on for a recipient we have no key for.
-          if (!ready.canEncrypt) setPgpEncrypt(false)
-          if (!ready.canSign) setPgpSign(false)
+          // Preserve intent; missing keys block sending instead of downgrading protection.
         })
         .catch(() => setPgpReady(null))
     }, 400)
@@ -359,6 +367,7 @@ export function ComposeModal() {
       if (!(await promptUnlockPgp(pgpFrom))) return
       setPgpCheck(n => n + 1)
     }
+    if (which === 'encrypt' && pgpEncrypt && !await confirmDialog({ title: t('Send without encryption?'), body: t('This message was intended to be encrypted. Turning encryption off makes its contents readable to mail providers.'), confirmLabel: t('Turn off encryption') })) return
     if (which === 'encrypt') setPgpEncrypt(v => !v)
     else setPgpSign(v => !v)
   }
@@ -385,6 +394,7 @@ export function ComposeModal() {
       sender: sendAs || accounts.find(a => a.id === accountId)?.email || '', knownRecipients: contacts,
       originalRecipient: composeData?.replyTo?.to, checkRecipients })
     if (warnings.length && !await confirmDialog({ title: t('Check before sending'), body: warnings.join('\n\n'), confirmLabel: t('Send anyway') })) return
+    if ((pgpEncrypt && !pgpReady?.canEncrypt) || (pgpSign && !pgpReady?.canSign)) { showNotification('error', t('Encryption needs attention. Find the missing keys or explicitly turn protection off.')); return }
     autosaveStopped.current = true
     setIsSending(true)
     try {
@@ -517,6 +527,7 @@ export function ComposeModal() {
 
   const buildDraft = (serverRef = existingServerRef(), attachmentData?: DraftAttachment[]) => ({
     id: draftIdRef.current,
+    pgp: { encrypt: pgpEncrypt, sign: pgpSign }, sensitive: sensitiveDraft.current,
     accountId,
     to, cc, bcc, subject,
     body: editor?.getHTML() || '',
@@ -543,7 +554,7 @@ export function ComposeModal() {
       autosaveTail.current = task
     }, 600)
     return () => window.clearTimeout(timer)
-  }, [to, cc, bcc, subject, accountId, attachments, sendAs, bodyVersion, editor, isSending])
+  }, [to, cc, bcc, subject, accountId, attachments, sendAs, bodyVersion, editor, isSending, pgpEncrypt, pgpSign])
 
   // Explicit "Save draft": persist locally AND sync to the provider's Drafts
   // folder so it shows up in Gmail/Outlook and on other devices.
@@ -570,7 +581,7 @@ export function ComposeModal() {
         inReplyTo: composeData?.replyTo?.messageId || composeData?.inReplyTo, references: composeData?.replyTo?.references || composeData?.references,
         replyToEmailId: composeData?.replyTo?.id || composeData?.replyToEmailId, replyToFolder: composeData?.replyTo?.folder || composeData?.replyToFolder,
         // Going to be encrypted: don't leave it readable in the provider's Drafts.
-        pgp: pgpEncrypt ? { encrypt: true } : undefined,
+        pgp: { encrypt: pgpEncrypt, sign: pgpSign }, sensitive: sensitiveDraft.current,
       })
       await saveDraft(buildDraft(ref, attachmentData))
       showNotification('success', pgpEncrypt ? t('Draft saved, encrypted to your key') : t('Draft saved'))

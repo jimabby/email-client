@@ -1,3 +1,6 @@
+import { RecoveryBundle } from './RecoveryBundle';
+import { ConnectionSettings } from './ConnectionSettings';
+import { workflowApi } from '../api/client';
 import { MailControls } from './MailControls';
 import { useEffect, useState } from 'react'
 import { recoveryApi, type SyncStatus, type AccessDevice, type DeviceScope } from '../api/client'
@@ -6,6 +9,7 @@ export function RecoverySettings() {
   const t = useT()
   const [sync, setSync] = useState<SyncStatus[]>([])
   const [devices, setDevices] = useState<AccessDevice[]>([])
+  const [pair, setPair] = useState<{ code: string; expiresAt: string } | null>(null)
   const [name, setName] = useState('')
   const [scope, setScope] = useState<DeviceScope>('mail')
   const [token, setToken] = useState('')
@@ -16,7 +20,8 @@ export function RecoverySettings() {
     try { setDevices(await recoveryApi.devices()); setAdmin(true) } catch { setAdmin(false) }
   }
   useEffect(() => { refresh(); const timer = setInterval(refresh, 5000); return () => clearInterval(timer) }, [])
-  return <section className="space-y-4 text-sm border-t border-line pt-4">
+  return <section className="space-y-6 text-sm">
+    <ConnectionSettings />
     <h3>{t('Synchronization and recovery')}</h3>
     {error && <p role="alert" className="text-danger">{error}</p>}
     {sync.map(account => <div key={account.accountId} className="rounded-xl border border-line p-3">
@@ -27,7 +32,8 @@ export function RecoverySettings() {
       {account.error && <p className="text-danger">{account.error}</p>}
       <button disabled={account.syncing} className="text-info" onClick={async () => { try { await recoveryApi.sync(account.accountId); await refresh() } catch (e) { setError(String(e)) } }}>{t('Retry sync')}</button>
     </div>)}
-    <MailControls />
+    <RecoveryBundle />
+    <MailControls section="search" />
     <h3>{t('Device access')}</h3>
     {!admin ? <p>{t('Use the master token to manage devices.')}</p> : <>
       <p>{t('Create a separate token for each phone. Copy it into the connection settings on that device. No device token can manage other device tokens.')}</p>
@@ -40,6 +46,8 @@ export function RecoverySettings() {
         </select>
         <button className="text-info">{t('Create token')}</button>
       </form>
+      <button disabled={!name.trim()} className="btn-primary px-4 py-2" onClick={async () => { try { setPair(await workflowApi.pair(name, scope)); setError('') } catch (e) { setError(String(e)) } }}>Create one-use pairing code</button>
+      {pair && <div className="rounded-xl border border-line p-4 space-y-2"><p>Enter this code on the other device within five minutes.</p><code className="block break-all select-all text-base">{pair.code}</code><p className="text-xs text-ink-2">Expires {new Date(pair.expiresAt).toLocaleTimeString()}</p><button onClick={() => setPair(null)}>Hide code</button></div>}
       <p className="text-xs text-ink-3">{scope === 'mail'
         ? t('Mail only: read, send, and organise mail. Cannot change accounts, AI keys, encryption keys, or backups, or export whole mailboxes.')
         : scope === 'read'

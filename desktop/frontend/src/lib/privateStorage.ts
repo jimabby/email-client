@@ -6,6 +6,7 @@
 // Contacts and AI reply suggestions used to stay in localStorage in the clear,
 // despite everything else derived from mail being encrypted at rest.
 const defaults: Record<string, () => unknown> = {
+  'hermes-mailbox-actions': () => [],
   'hermes-drafts': () => [],
   'hermes-local-outbox': () => [],
   'hermes-contacts': () => [],
@@ -30,7 +31,7 @@ async function put(name: string, value: unknown) {
   });
 }
 async function initialize(passphrase?: string) {
-  const opening = indexedDB.open('hermes-private', 1);
+  const opening = indexedDB.open('hermes-private' + (window.__HERMES_STORAGE_SCOPE__ ? '-' + window.__HERMES_STORAGE_SCOPE__ : ''), 1);
   opening.onupgradeneeded = () => opening.result.createObjectStore('private');
   db = await request(opening);
   if (window.hermes?.privateKey) {
@@ -53,14 +54,14 @@ async function initialize(passphrase?: string) {
       const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: sealed.iv }, key, sealed.data);
       cache.set(name, JSON.parse(new TextDecoder().decode(plain)));
     } else {
-      const legacy = localStorage.getItem(name);
+      const legacy = window.__HERMES_STORAGE_SCOPE__ ? null : localStorage.getItem(name);
       let migrated: unknown = emptyValue(name);
       try { if (legacy) migrated = JSON.parse(legacy); } catch { /* unreadable plaintext: start empty */ }
       cache.set(name, migrated);
       if (legacy) await updatePrivate<unknown>(name, () => migrated);
     }
     // Delete legacy plaintext only after encrypted storage succeeded.
-    localStorage.removeItem(name);
+    if (!window.__HERMES_STORAGE_SCOPE__) localStorage.removeItem(name);
   }
 }
 export async function initializePrivateStorage(passphrase?: string) {

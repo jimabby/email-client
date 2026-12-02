@@ -18,6 +18,7 @@ const SCOPES = ['full', 'mail', 'read'];
 
 // [method ('*' for any), path pattern]
 const ADMIN_ONLY = [
+  ['*', /^\/recovery(\/|$)/],
   ['*', /^\/auth\/devices(\/|$)/],
   ['POST', /^\/auth\/accounts(\/|$)/],
   ['PATCH', /^\/auth\/accounts\//],

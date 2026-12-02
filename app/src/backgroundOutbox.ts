@@ -1,3 +1,4 @@
+import { mailboxActions } from './mailboxActions';
 import * as BackgroundTask from 'expo-background-task';
 import * as TaskManager from 'expo-task-manager';
 import { api } from './api';
@@ -32,8 +33,9 @@ export async function runOutboxTask(): Promise<BackgroundTask.BackgroundTaskResu
     const { serverUrl } = useAppStore.getState();
     if (!serverUrl) return BackgroundTask.BackgroundTaskResult.Success;
     await flushLocalSends(api.send);
+    await mailboxActions.flush();
     const waiting = (await localSends()).filter(item => !item.rejected);
-    if (!waiting.length) await BackgroundTask.unregisterTaskAsync(OUTBOX_TASK).catch(() => {});
+    if (!waiting.length && !(await mailboxActions.list()).some(i => i.status === 'pending' || i.status === 'sending')) await BackgroundTask.unregisterTaskAsync(OUTBOX_TASK).catch(() => {});
     return BackgroundTask.BackgroundTaskResult.Success;
   } catch {
     return BackgroundTask.BackgroundTaskResult.Failed;
@@ -65,6 +67,6 @@ export async function ensureBackgroundDelivery(): Promise<boolean> {
 export async function resumeBackgroundDeliveryIfNeeded(): Promise<void> {
   try {
     const waiting = (await localSends()).filter(item => !item.rejected);
-    if (waiting.length) await ensureBackgroundDelivery();
+    if (waiting.length || (await mailboxActions.list()).some(i => i.status === 'pending' || i.status === 'sending')) await ensureBackgroundDelivery();
   } catch { /* the foreground retry covers it */ }
 }

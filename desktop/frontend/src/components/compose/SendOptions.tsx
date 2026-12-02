@@ -49,18 +49,19 @@ export function SendOptions({
         <option value={7}>{t('Remind if no reply in 1 week')}</option>
         <option value={14}>{t('Remind if no reply in 2 weeks')}</option>
       </select>
-      {pgpReady?.canSign && (
+      {(pgpEncrypt && !pgpReady?.canEncrypt || pgpSign && !pgpReady?.canSign) && <p role="status" className="w-full text-sm text-danger">Protection needs attention. Your choice is saved; sending stays blocked until the required keys are available.</p>}
+      {(pgpReady?.canSign || pgpEncrypt || pgpSign) && (
         <>
           <button
             type="button"
             role="switch"
             aria-checked={pgpEncrypt}
-            disabled={!pgpReady.canEncrypt}
+            disabled={!pgpEncrypt && !pgpReady?.canEncrypt}
             onClick={() => onTogglePgp('encrypt')}
-            title={pgpReady.canEncrypt
+            title={pgpReady?.canEncrypt
               ? t('Encrypt: only the recipients can read the subject, body, and attachments. Sender and recipients stay visible.')
-              : pgpReady.missing.length
-                ? t('No encryption key for {emails}', { emails: pgpReady.missing.join(', ') })
+              : (pgpReady?.missing || []).length
+                ? t('No encryption key for {emails}', { emails: (pgpReady?.missing || []).join(', ') })
                 : t('Add a recipient to encrypt')}
             className={`field text-[12px] px-2.5 py-1.5 !rounded-xl inline-flex items-center gap-1 disabled:opacity-40 ${pgpEncrypt ? 'text-success !border-success/40' : 'text-ink-2'}`}
           >
@@ -78,7 +79,7 @@ export function SendOptions({
           >
             {t('Sign')}
           </button>
-          {onFindKeys && pgpReady.missing.length > 0 && (
+          {onFindKeys && (pgpReady?.missing || []).length > 0 && (
             <button
               type="button"
               onClick={onFindKeys}

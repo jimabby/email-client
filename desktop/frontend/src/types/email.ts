@@ -285,9 +285,10 @@ export interface MailTemplate { id: string; name: string; subject: string; body:
 
 // ─── Outbox ──────────────────────────────────────────────────────────────────
 
-export type OutboxStatus = 'pending' | 'sending' | 'retrying' | 'sent' | 'failed' | 'cancelled' | 'uncertain';
+export type OutboxStatus = 'pending' | 'sending' | 'retrying' | 'sent' | 'failed' | 'cancelled' | 'uncertain' | 'partial';
 
 export interface OutboxItem {
+  delivery?: { accepted: string[]; rejected: string[] };
   history?: { at: string; status: string; detail?: string }[];
   id: string;
   accountId: string;
@@ -376,6 +377,8 @@ export interface DraftAttachment {
 }
 
 export interface ComposeData {
+  pgp?: { encrypt: boolean; sign?: boolean };
+  sensitive?: boolean;
   inReplyTo?: string; references?: string; replyToEmailId?: string; replyToFolder?: string;
   to: string;
   cc: string;
@@ -410,6 +413,8 @@ export interface ServerDraftRef {
 }
 
 export interface Draft {
+  pgp?: { encrypt: boolean; sign?: boolean };
+  sensitive?: boolean;
   inReplyTo?: string; references?: string; replyToEmailId?: string; replyToFolder?: string;
   replyTo?: ComposeData['replyTo']; sendAs?: string;
   id: string;

@@ -12,7 +12,7 @@ export type WriteResult = { ok: true } | { ok: false; reason: 'quota' | 'unavail
 
 export function readJson<T>(key: string, fallback: T): T {
   try {
-    const raw = localStorage.getItem(key)
+    const raw = localStorage.getItem(window.__HERMES_STORAGE_SCOPE__ ? key + ":" + window.__HERMES_STORAGE_SCOPE__ : key)
     if (raw === null) return fallback
     return JSON.parse(raw) as T
   } catch {
@@ -30,7 +30,7 @@ function isQuotaError(err: unknown): boolean {
 
 export function writeJson(key: string, value: unknown): WriteResult {
   try {
-    localStorage.setItem(key, JSON.stringify(value))
+    localStorage.setItem(window.__HERMES_STORAGE_SCOPE__ ? key + ":" + window.__HERMES_STORAGE_SCOPE__ : key, JSON.stringify(value))
     return { ok: true }
   } catch (err) {
     return { ok: false, reason: isQuotaError(err) ? 'quota' : 'unavailable', error: err }

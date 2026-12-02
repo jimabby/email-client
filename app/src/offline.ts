@@ -115,3 +115,26 @@ export async function flushLocalSends(send: (accountId: string, payload: any) =>
     }
   } finally { flushing = false; }
 }
+
+export async function retainCachedAccounts(ids: string[]) {
+  const active = new Set(ids);
+  await transaction(state => {
+    for (const [key, item] of Object.entries(state.cache)) {
+      if (key.includes('/auth/accounts')) continue;
+      const url = JSON.parse(key)[0] as string;
+      const id = url.match(/^\/emails\/([^/]+)/)?.[1];
+      if (id && !active.has(id)) delete state.cache[key];
+      else if (Array.isArray(item.value?.emails)) item.value.emails = item.value.emails.filter((e: any) => active.has(e.accountId));
+    }
+  }, true, await scope());
+}
+
+export async function cachedMessageIdentity(id: string): Promise<string | undefined> {
+  return transaction(state => {
+    for (const item of Object.values(state.cache)) {
+      const records = Array.isArray(item.value) ? item.value : item.value?.emails || [];
+      const found = records.find((e: any) => e.id === id);
+      if (found?.messageId) return found.messageId;
+    }
+  }, false, await scope());
+}

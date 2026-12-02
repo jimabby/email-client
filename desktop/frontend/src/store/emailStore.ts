@@ -1,3 +1,4 @@
+import { retainAccounts } from '../lib/privateIndex'
 import { updatePrivate } from '../lib/privateStorage'
 import { create } from 'zustand'
 import type {
@@ -276,9 +277,20 @@ interface EmailStore {
 
 export const useEmailStore = create<EmailStore>((set, get) => ({
   accounts: [],
-  setAccounts: (accounts) => set({ accounts }),
+  setAccounts: (accounts) => {
+    set({ accounts })
+    void retainAccounts(accounts.map(a => a.id)).catch(e => get().showNotification('error', String(e)))
+  },
   addAccount: (account) => set((s) => ({ accounts: [...s.accounts, account] })),
-  removeAccount: (id) => set((s) => ({ accounts: s.accounts.filter(a => a.id !== id) })),
+  removeAccount: (id) => {
+    const accounts = get().accounts.filter(a => a.id !== id)
+    set({ accounts, emails: get().emails.filter(e => e.accountId !== id), searchResults: null,
+      selectedEmail: null, selectedEmailBody: null, selectedEmailIds: [], currentAccountId: accounts[0]?.id || null })
+    void retainAccounts(accounts.map(a => a.id)).catch(e => get().showNotification('error', String(e)))
+    // Drafts remain recoverable, but are never searched as received mail.
+    void updatePrivate('hermes-contacts', () => []).catch(e => get().showNotification('error', String(e)))
+    void updatePrivate('hermes-smart-replies', () => ({})).catch(e => get().showNotification('error', String(e)))
+  },
 
   currentAccountId: null,
   currentFolder: 'INBOX',

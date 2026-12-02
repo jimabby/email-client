@@ -177,13 +177,13 @@ test('Autocrypt teaches a first-contact key and flags a changed one without repl
   const newcomer = await openpgp.generateKey({ userIDs: [{ email: 'new@contact.example' }], format: 'armored' });
   const keydata = Buffer.from((await openpgp.readKey({ armoredKey: newcomer.publicKey })).write()).toString('base64');
   const mail = (kd) => Buffer.from(`From: new@contact.example\r\nAutocrypt: addr=new@contact.example; keydata=${kd}\r\nContent-Type: multipart/signed; protocol="application/pgp-signature"; boundary="b"\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nhi\r\n--b\r\nContent-Type: application/pgp-signature\r\n\r\n-----BEGIN PGP SIGNATURE-----\r\n\r\n-----END PGP SIGNATURE-----\r\n--b--\r\n`);
-  const first = await pgp.open(mail(keydata));
+  const first = await pgp.open(mail(keydata), { authentication: { trusted: true, status: 'pass' } });
   assert.deepEqual(first.pgp.learned, { learned: 'new@contact.example' });
   assert.equal(store.getPgpKeys().contacts['new@contact.example'].source, 'autocrypt');
 
   const replacement = await openpgp.generateKey({ userIDs: [{ email: 'new@contact.example' }], format: 'armored' });
   const otherdata = Buffer.from((await openpgp.readKey({ armoredKey: replacement.publicKey })).write()).toString('base64');
-  const second = await pgp.open(mail(otherdata));
+  const second = await pgp.open(mail(otherdata), { authentication: { trusted: true, status: 'pass' } });
   assert.deepEqual(second.pgp.learned, { changed: 'new@contact.example' });
   const stored = store.getPgpKeys().contacts['new@contact.example'];
   assert.ok(stored.keyChanged?.fingerprint);

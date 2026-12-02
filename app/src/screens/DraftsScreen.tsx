@@ -21,7 +21,7 @@ export default function DraftsScreen({ navigation }: NativeStackScreenProps<Root
         if (existing?.serverRef?.revision === item.serverRef?.revision) continue;
         if (existing) await saveLocalDraft({ ...existing, id: Crypto.randomUUID(), requestId: Crypto.randomUUID(), serverRef: undefined });
         const account = accounts.find(a => a.id === item.accountId); if (!account) continue;
-        await saveLocalDraft({ id: item.id, serverRef: item.serverRef, serverUrl: useAppStore.getState().serverUrl, account,
+        await saveLocalDraft({ pgp: item.pgp, sensitive: item.sensitive || item.pgp?.encrypt, id: item.id, serverRef: item.serverRef, serverUrl: useAppStore.getState().serverUrl, account,
           inReplyTo: item.inReplyTo, references: item.references, replyToEmailId: item.replyToEmailId, replyToFolder: item.replyToFolder,
           to: item.to || '', cc: item.cc || '', bcc: item.bcc || '', subject: item.subject || '', body: item.text || '', attachments: item.attachments || [], savedAt: item.savedAt, requestId: Crypto.randomUUID() });
       }

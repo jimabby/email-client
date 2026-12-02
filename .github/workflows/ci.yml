@@ -17,7 +17,7 @@ jobs:
           cache-dependency-path: desktop/backend/package-lock.json
       - run: npm ci
       - run: npm test
-      - run: npm audit --omit=dev
+      - run: npm audit
   frontend:
     runs-on: ubuntu-latest
     defaults:
@@ -34,7 +34,7 @@ jobs:
       - run: npm run build
       - run: npx playwright install --with-deps chromium
       - run: npm run test:ui
-      - run: npm audit --omit=dev
+      - run: npm audit
   mobile:
     runs-on: ubuntu-latest
     defaults:
@@ -50,6 +50,7 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      - run: npm audit
       - run: npx expo install --check
       - run: npx expo export --platform android --platform ios --output-dir dist
 
@@ -67,6 +68,7 @@ jobs:
           cache-dependency-path: desktop/package-lock.json
       - run: npm ci
       - run: npm run test:security
+      - run: npm audit
       - run: npm run test:package
       - run: npm ci --prefix frontend
       - run: npm run pack -- --publish never

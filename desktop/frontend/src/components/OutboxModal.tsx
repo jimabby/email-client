@@ -1,3 +1,4 @@
+import { MailboxActivity } from './MailboxActivity';
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { formatDistanceToNow } from 'date-fns'
 import { useEmailStore } from '../store/emailStore'
@@ -8,6 +9,7 @@ import { confirmDialog } from './DialogHost'
 import { useT } from '../lib/i18n'
 
 const STATUS_STYLES: Record<OutboxStatus, { label: string; className: string }> = {
+  partial: { label: 'Partially delivered', className: 'bg-accent/10 text-accent-ink' },
   uncertain: { label: 'Delivery uncertain', className: 'bg-danger/10 text-danger' },
   pending: { label: 'Queued', className: 'bg-info/10 text-info' },
   sending: { label: 'Sending', className: 'bg-accent/10 text-accent-ink ' },
@@ -131,7 +133,7 @@ export function OutboxModal() {
 
   const renderRow = (item: OutboxItem) => {
     const style = STATUS_STYLES[item.status] ?? STATUS_STYLES.pending
-    const canRetry = item.status === 'failed' || item.status === 'uncertain'
+    const canRetry = item.status === 'failed' || item.status === 'partial' || item.status === 'uncertain'
     const canCancel = item.status === 'pending' || item.status === 'retrying' || item.status === 'failed'
 
     return (
@@ -162,8 +164,9 @@ export function OutboxModal() {
             {item.status === 'sent' && (
               <div className="text-[10px] text-ink-3 mt-0.5">{t('Sent {when}', { when: relative(item.sentAt) })}</div>
             )}
+            {item.delivery && <p className="text-sm mt-2">Accepted: {item.delivery.accepted.join(', ') || 'None'}<br />Rejected: {item.delivery.rejected.join(', ') || 'None'}</p>}
             {!!item.history?.length && <details className="text-xs mt-2"><summary>{t('Delivery history')}</summary>{item.history.map((event, index) => <p key={index}>{new Date(event.at).toLocaleString()} - {t(event.status)} {event.detail}</p>)}<p>{t('Sent means accepted by the mail provider; recipient delivery is not guaranteed.')}</p></details>}
-            {item.error && (item.status === 'failed' || item.status === 'uncertain') && (
+            {item.error && (item.status === 'failed' || item.status === 'partial' || item.status === 'uncertain') && (
               <div className="text-[10px] text-danger mt-1 break-words">{item.error}</div>
             )}
           </div>
@@ -175,7 +178,7 @@ export function OutboxModal() {
                 disabled={busyId === item.id}
                 className="text-[11px] px-2 py-1 rounded text-info hover:bg-info/10 disabled:opacity-50"
               >
-                {t('Retry now')}
+                {t(item.status === 'partial' ? 'Retry rejected recipients' : 'Retry now')}
               </button>
             )}
             {canCancel && (
@@ -220,6 +223,7 @@ export function OutboxModal() {
         </div>
 
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-2">
+          <MailboxActivity />
           {!outbox.length && !parked.length && (
             <p className="text-xs text-ink-3 py-8 text-center">
               {t('Nothing waiting to send.')}

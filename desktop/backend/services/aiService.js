@@ -216,9 +216,7 @@ async function streamGemini(apiKey, systemPrompt, userMessage, res) {
           // Only retry if the specific model is unavailable — not for quota/auth errors
           if (isModelUnavailableError(response.statusCode, errData)) {
             markGeminiModelFailed(model);
-            try {
-              streamGemini(apiKey, systemPrompt, userMessage, res).then(resolve).catch(reject);
-            } catch (e) { reject(e); }
+            reject(Object.assign(new Error('Selected Gemini model is unavailable'), { code: 'HERMES_MODEL_UNAVAILABLE' }));
             return;
           }
           try {
@@ -374,22 +372,19 @@ async function callGemini(apiKey, systemPrompt, userMessage) {
   const bodyStr = JSON.stringify({
     contents: [{ role: 'user', parts: [{ text: `${systemPrompt}\n\n${userMessage}` }] }]
   });
-  // Loop through preference list until a working model is found
-  while (true) {
-    const model = getGeminiModel(); // throws if all models exhausted
-    const result = await geminiRequest(apiKey, {
-      path: `/v1beta/models/${model}:generateContent`,
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(bodyStr) }
-    }, bodyStr);
-    if (isModelUnavailableError(result.status, result.body)) {
-      markGeminiModelFailed(model);
-      continue;
-    }
-    const json = JSON.parse(result.body);
-    if (result.status !== 200) throw new Error(json.error?.message || `Gemini error ${result.status}`);
-    return json.candidates[0].content.parts[0].text;
+  const model = getGeminiModel(); // throws if all models exhausted
+  const result = await geminiRequest(apiKey, {
+    path: `/v1beta/models/${model}:generateContent`,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(bodyStr) }
+  }, bodyStr);
+  if (isModelUnavailableError(result.status, result.body)) {
+    markGeminiModelFailed(model);
+    throw Object.assign(new Error('Selected Gemini model is unavailable'), { code: 'HERMES_MODEL_UNAVAILABLE' });
   }
+  const json = JSON.parse(result.body);
+  if (result.status !== 200) throw new Error(json.error?.message || `Gemini error ${result.status}`);
+  return json.candidates[0].content.parts[0].text;
 }
 
 const CATEGORY_SYSTEM_PROMPT = `You are an email categorization assistant. Categorize each email into exactly one of these categories:
@@ -754,6 +749,28 @@ async function suggestText(params) {
   return text;
 }
 
+const activity = require('./aiActivityService');
+const audited = (provider, work) => async (...args) => {
+  while (true) {
+    try {
+      return await activity.record({
+        provider, model: provider === 'gemini' ? getGeminiModel() : modelFor(provider),
+        characters: String(args[1] || '').length + String(args[2] || '').length,
+      }, () => work(...args));
+    } catch (err) {
+      // Each fallback is a separate provider request with its own model and
+      // result. Never retry quota, authentication, or transport failures here.
+      if (provider !== 'gemini' || err.code !== 'HERMES_MODEL_UNAVAILABLE') throw err;
+    }
+  }
+};
+callClaude = audited('claude', callClaude);
+callOpenAI = audited('openai', callOpenAI);
+callGemini = audited('gemini', callGemini);
+streamClaude = audited('claude', streamClaude);
+streamOpenAI = audited('openai', streamOpenAI);
+streamGemini = audited('gemini', streamGemini);
+
 module.exports = {
   DEFAULT_MODELS,
   MODEL_CHOICES,
@@ -771,3 +788,8 @@ module.exports = {
   extractActionsWithAI,
   summarizeAttachmentWithAI,
 };
+
+for (const name of ['translateWithAI', 'suggestText', 'streamSuggestion', 'streamChat', 'categorizeEmailsWithAI', 'rankEmailsWithAI', 'summarizeThreadWithAI', 'generateSmartReplies', 'extractActionsWithAI', 'summarizeAttachmentWithAI']) {
+  const fn = module.exports[name];
+  module.exports[name] = (...args) => activity.context.getStore() ? fn(...args) : activity.context.run({ feature: name }, () => fn(...args));
+}

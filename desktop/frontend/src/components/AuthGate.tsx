@@ -1,5 +1,6 @@
+import { ConnectionSettings } from './ConnectionSettings'
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
-import { apiToken, setApiToken, setUnauthorizedHandler, verifyToken } from '../api/client'
+import { apiToken, setApiToken, setUnauthorizedHandler, verifyToken, authHeaders } from '../api/client'
 import { HermesLogo } from './HermesLogo'
 import { t } from '../lib/i18n'
 
@@ -34,7 +35,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
     ;(async () => {
       try {
         const res = await fetch('/api/auth-check', {
-          headers: apiToken() ? { Authorization: `Bearer ${apiToken()}` } : {},
+          headers: authHeaders(),
         })
         if (active && res.status === 401) setLocked(true)
       } catch {
@@ -114,6 +115,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
         <p className="mt-4 text-[12px] leading-relaxed text-ink-3">
           {t('The token is kept for this tab only and is cleared when you close it.')}
         </p>
+        <ConnectionSettings />
       </form>
     </div>
   )

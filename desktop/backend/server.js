@@ -123,6 +123,11 @@ app.use('/api/pgp/identities/:email/passphrase', pgpUnlockLimiter);
 // oracle like unlock and gets the same limit.
 app.use('/api/pgp/identities/:email/export', pgpUnlockLimiter);
 
+app.post('/api/pair/redeem', require('express-rate-limit')({ windowMs: 60000, limit: 10, standardHeaders: 'draft-7', legacyHeaders: false }), (req, res) => {
+  try { res.json(require('./services/pairingService').redeem(req.body?.code)); }
+  catch (e) { res.status(400).json({ error: e.message }); }
+});
+
 // Provider callbacks and signed webhook endpoints cannot send the Hermes token.
 // Everything else under /api is private, including account metadata and AI APIs.
 app.use('/api', (req, res, next) => {
@@ -140,10 +145,21 @@ app.use('/api', (req, res, next) => {
   return apiAuth(req, res, () => deviceScope(req, res, next));
 });
 
+const connection = require('./services/connectionService');
+app.use('/api/connection', (req, res, next) => {
+  if (req.auth?.deviceId || process.env.HERMES_DESKTOP_SHELL !== '1') return res.status(403).json({ error: 'Connection changes require the local desktop session.' });
+  next();
+});
+app.get('/api/connection', (req, res) => res.json(connection.status()));
+app.put('/api/connection', async (req, res) => { try { res.json(await connection.connect(req.body)); } catch (e) { res.status(400).json({ error: e.message }); } });
+app.delete('/api/connection', (req, res) => res.json(connection.disconnect()));
+app.use('/api', connection.proxy);
+
 // Routes
 app.use('/api/auth', require('./routes/auth'));
 app.use('/api/emails', require('./routes/emails'));
 app.use('/api/ai', require('./routes/ai'));
+app.use('/api/recovery', require('./routes/recovery'));
 app.use('/api/pgp', require('./routes/pgp'));
 app.use('/api/webhooks', require('./routes/webhooks'));
 
@@ -191,7 +207,7 @@ if (fs.existsSync(frontendDist)) {
     // a loopback name. A rebinding page fails the last check; a reverse proxy
     // on a server fails the first. See middleware/tokenBootstrap.js.
     if (shouldInjectToken(req)) {
-      const bootstrap = `<script nonce="${nonce}">window.__HERMES_TOKEN__=${JSON.stringify(process.env.API_TOKEN)}</script>`;
+      const bootstrap = `<script nonce="${nonce}">window.__HERMES_TOKEN__=${JSON.stringify(process.env.API_TOKEN)};window.__HERMES_STORAGE_SCOPE__=${JSON.stringify(connection.storageScope())}</script>`;
       html = html.replace('</head>', `${bootstrap}</head>`);
     }
     res.type('html').send(html);

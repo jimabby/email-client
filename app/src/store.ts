@@ -10,6 +10,7 @@ interface AppState {
   serverUrl: string;
   apiToken: string;
   serverReady: boolean; // hydrated from storage yet?
+  setConnection: (url: string, token: string) => Promise<void>;
   setServerUrl: (url: string) => Promise<void>;
   setApiToken: (token: string) => Promise<void>;
   loadServerUrl: () => Promise<void>;
@@ -23,27 +24,24 @@ function normalizeUrl(url: string): string {
   return u;
 }
 
-export const useAppStore = create<AppState>((set) => ({
+export const useAppStore = create<AppState>((set, get) => ({
   offline: false,
   serverUrl: '',
   apiToken: '',
   serverReady: false,
 
-  setServerUrl: async (url) => {
-    const normalized = normalizeUrl(url);
-    await AsyncStorage.setItem(SERVER_KEY, normalized);
-    set({ serverUrl: normalized });
+  setConnection: async (url, token) => {
+    const serverUrl = normalizeUrl(url); const apiToken = token.trim();
+    await SecureStore.setItemAsync('hermes-connection-v2', JSON.stringify({ serverUrl, apiToken }));
+    set({ serverUrl, apiToken });
   },
-
-  setApiToken: async (token) => {
-    const normalized = token.trim();
-    if (normalized) await SecureStore.setItemAsync(TOKEN_KEY, normalized);
-    else await SecureStore.deleteItemAsync(TOKEN_KEY);
-    set({ apiToken: normalized });
-  },
+  setServerUrl: async (url) => get().setConnection(url, get().apiToken),
+  setApiToken: async (token) => get().setConnection(get().serverUrl, token),
 
   loadServerUrl: async () => {
     try {
+      const combined = await SecureStore.getItemAsync('hermes-connection-v2');
+      if (combined) { const value = JSON.parse(combined); set({ serverUrl: value.serverUrl, apiToken: value.apiToken, serverReady: true }); return; }
       const [savedUrl, savedToken] = await Promise.all([
         AsyncStorage.getItem(SERVER_KEY),
         SecureStore.getItemAsync(TOKEN_KEY),

@@ -13,6 +13,7 @@ export type RootStackParamList = {
   Compose: {
     account: Account;
     draft?: MobileDraft;
+    sensitive?: boolean;
     replyTo?: EmailSummary;
     prefill?: { to?: string; cc?: string; bcc?: string; subject?: string; body?: string };
   };

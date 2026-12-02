@@ -1,7 +1,7 @@
 {
   "name": "hermes",
   "version": "1.0.0",
-  "description": "Hermes — Desktop Email Client with AI",
+  "description": "Hermes \u00e2\u20ac\u201d Desktop Email Client with AI",
   "main": "electron/main.js",
   "scripts": {
     "dev": "concurrently \"cd backend && npm run dev\" \"cd frontend && npm run dev\"",
@@ -43,7 +43,7 @@
   "build": {
     "appId": "com.hermes.app",
     "productName": "Hermes",
-    "copyright": "Copyright © 2025 Hermes",
+    "copyright": "Copyright \u00c2\u00a9 2025 Hermes",
     "asar": false,
     "directories": {
       "output": "dist-electron"
@@ -71,7 +71,8 @@
       "!backend/**/search-index/**/*",
       "!backend/**/shared-drafts.json",
       "!backend/**/search-coverage.json",
-      "build/icons/**/*"
+      "build/icons/**/*",
+      "!backend/**/workflows.json"
     ],
     "win": {
       "target": "nsis",
@@ -91,5 +92,10 @@
       "installerIcon": "build/icons/icon.ico",
       "uninstallerIcon": "build/icons/icon.ico"
     }
+  },
+  "overrides": {
+    "minimatch@>=7": "^11.0.10",
+    "cross-spawn@^7": "^7.1.0",
+    "tar": "^8.0.5"
   }
 }

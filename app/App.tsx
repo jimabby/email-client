@@ -1,3 +1,4 @@
+import { mailboxActions } from './src/mailboxActions';
 import { flushLocalSends } from './src/offline';
 import DraftsScreen from './src/screens/DraftsScreen';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -42,12 +43,13 @@ function Root() {
   const tr = useTr();
   useEffect(() => {
     if (!serverReady || !serverUrl) return;
-    const flush = () => { flushLocalSends(api.send).catch(() => {}); };
+    const actionsTimer = setInterval(() => { mailboxActions.flush().catch(() => {}); }, 2000);
+    const flush = () => { mailboxActions.flush().catch(() => {}); flushLocalSends(api.send).catch(() => {}); };
     flush(); const timer = setInterval(flush, 30000);
     // Anything still waiting keeps the OS background retry scheduled.
     resumeBackgroundDeliveryIfNeeded();
     const listener = AppState.addEventListener('change', state => { if (state === 'active') flush(); });
-    return () => { clearInterval(timer); listener.remove(); };
+    return () => { clearInterval(actionsTimer); clearInterval(timer); listener.remove(); };
   }, [serverReady, serverUrl, apiToken]);
   // App lock: load the setting, and track leaving and returning.
   const lockEnabled = useAppLock(s => s.enabled);

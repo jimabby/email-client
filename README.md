@@ -9,10 +9,12 @@ The interface is available in English and Simplified Chinese (简体中文).
 
 ## What's in this repository
 
-The October review adds encrypted draft autosave, mobile offline reading and an
-outbox, shared draft conflict handling, send checks, search backfill controls, and
-AI privacy settings. See the [implementation report](docs/review-implementation-2026-10-17.md)
-for usage, validation, dependency mitigations, and limits.
+The December update adds offline mailbox actions with undo, desktop connections
+to shared servers with device pairing, content-free AI activity history, and
+encrypted recovery bundles. It also fixes draft protection persistence, partial
+SMTP delivery reporting, sender-header trust, read-only side effects, and private
+search cleanup. See the [implementation notes](docs/update-2026-12-03.md) for
+usage, validation, and limits.
 
 ```
 email-client/
@@ -28,7 +30,7 @@ email-client/
 One backend serves every client. On the desktop it runs inside the Electron
 app, bound to `127.0.0.1` with a fresh token each launch. The phone talks to the
 same backend deployed on a server (see [`deploy/`](deploy/README.md)), so it
-works with the computer switched off.
+works with the computer switched off. Desktop Settings > Connection & Recovery can also connect the desktop app to that shared server.
 
 ```
  Desktop window ──► backend (127.0.0.1, inside the app) ──► Gmail API / Graph / IMAP+SMTP

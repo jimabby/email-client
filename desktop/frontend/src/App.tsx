@@ -1,3 +1,5 @@
+import { MailboxActivity } from './components/MailboxActivity'
+import { mailboxActions } from './lib/mailboxActions'
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type CSSProperties, Component, type ReactNode } from 'react'
 import { Sidebar } from './components/Sidebar'
 import { EmailList } from './components/EmailList'
@@ -643,11 +645,12 @@ export default function App() {
 
     // Messages composed while the backend was unreachable are held in the
     // renderer and handed over as soon as it answers again.
+    const actionsTimer = setInterval(() => { mailboxActions.flush().catch(() => {}) }, 2000)
     const stopFlush = startFlushLoop((sent) => {
       showNotification('success', t(sent === 1 ? 'Sent {count} message that was waiting to go out' : 'Sent {count} messages that were waiting to go out', { count: sent }))
     })
 
-    return () => { clearInterval(reportPoll); clearInterval(snoozePoll); clearInterval(followupPoll); stopFlush() }
+    return () => { clearInterval(actionsTimer); clearInterval(reportPoll); clearInterval(snoozePoll); clearInterval(followupPoll); stopFlush() }
   }, [])
 
   // Desktop shell events: a clicked notification should open that exact
@@ -776,7 +779,7 @@ export default function App() {
           <DailyReportModal />
         </Suspense>
         <Notification />
-        <UndoSendBar />
+        <MailboxActivity compact /><UndoSendBar />
         <DialogHost />
         {showShortcuts && <KeyboardShortcutsModal onClose={() => setShowShortcuts(false)} />}
       </div>

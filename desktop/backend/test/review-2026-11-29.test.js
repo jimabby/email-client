@@ -122,15 +122,15 @@ test('Autocrypt keys are learned only when the receiving server vouched for the 
   assert.equal(await learn({ status: 'partial', kind: 'otherDomain' }), null);
   assert.equal(await learn({ status: 'unknown', kind: 'inconclusive' }), null);
   assert.equal(pgp.publicKeyFor('alice@friends.example'), null);
-  assert.deepEqual(await learn({ status: 'pass', kind: 'verified' }), { learned: 'alice@friends.example' });
+  assert.deepEqual(await learn({ trusted: true, status: 'pass', kind: 'verified' }), { learned: 'alice@friends.example' });
   assert.ok(pgp.publicKeyFor('alice@friends.example'));
   // The same key again is nothing new.
-  assert.equal(await learn({ status: 'pass', kind: 'verified' }), null);
+  assert.equal(await learn({ trusted: true, status: 'pass', kind: 'verified' }), null);
 
-  // A server that records no results at all keeps trust on first use.
+  // Missing authentication never authorizes automatic key learning.
   const carol = await openpgp.generateKey({ type: 'ecc', curve: 'curve25519Legacy', userIDs: [{ email: 'carol@self.example' }], format: 'object' });
   const carolHeader = `addr=carol@self.example; keydata=${Buffer.from(carol.publicKey.write()).toString('base64')}`;
-  assert.deepEqual(await pgp.learnFromAutocryptHeader(carolHeader, 'carol@self.example', { authentication: { status: 'unknown', kind: 'none' } }), { learned: 'carol@self.example' });
+  assert.deepEqual(await pgp.learnFromAutocryptHeader(carolHeader, 'carol@self.example', { authentication: { status: 'unknown', kind: 'none' } }), null);
 });
 
 test('opening an ordinary message learns its sender\'s key, and the key material never reaches the client', async () => {
@@ -141,7 +141,7 @@ test('opening an ordinary message learns its sender\'s key, and the key material
   imap.fetchEmailBody = async () => ({
     from: 'Dave <dave@verified.example>', to: account.email, subject: 'Hello', date: new Date().toISOString(),
     text: 'Plain hello', html: '', attachments: [],
-    authentication: { status: 'pass', kind: 'verified' },
+    authentication: { trusted: true, status: 'pass', kind: 'verified' },
     autocrypt: `addr=dave@verified.example; prefer-encrypt=mutual; keydata=${Buffer.from(dave.publicKey.write()).toString('base64')}`,
   });
   imap.markAsRead = async () => {};

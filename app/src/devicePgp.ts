@@ -337,3 +337,24 @@ export async function buildEncryptedMessage(draft: {
   });
   return bytesToBase64(new TextEncoder().encode(raw));
 }
+
+/** Recovery exports the protected armor only; it never exports unlocked keys. */
+export async function exportRecoveryKeys(): Promise<{ email: string; armored: string }[]> {
+  const result = [];
+  for (const email of await readIndex()) { const armored = await readArmored(email); if (armored) result.push({ email, armored }); }
+  return result;
+}
+export async function restoreRecoveryKeys(entries: { email: string; armored: string }[], preview = false) {
+  // Validate every key before writing any of them.
+  for (const entry of entries) {
+    const key = await openpgp.readPrivateKey({ armoredKey: entry.armored });
+    if (key.isDecrypted() || !emailsOf(key).includes(entry.email.toLowerCase())) throw new Error('Recovery requires protected device keys with matching addresses.');
+  }
+  if (preview) return;
+  const emails = await readIndex();
+  for (const entry of entries) {
+    if (emails.includes(entry.email.toLowerCase())) continue;
+    await writeArmored(entry.email.toLowerCase(), entry.armored); emails.push(entry.email.toLowerCase());
+    await writeIndex(emails);
+  }
+}

@@ -34,6 +34,7 @@ router.use('/devices', (req, res, next) => {
   if (req.auth?.deviceId) return res.status(403).json({ error: 'Use the master token to manage devices' });
   next();
 });
+router.post('/devices/pair', (req, res) => { try { res.json(require('../services/pairingService').create(req.body.name, req.body.scope)); } catch (e) { res.status(400).json({ error: e.message }); } });
 router.get('/devices', (req, res) => res.json(require('../services/deviceAccessService').list()));
 router.post('/devices', (req, res) => {
   try { res.status(201).json(require('../services/deviceAccessService').create(req.body.name, req.body.scope || 'full')); }

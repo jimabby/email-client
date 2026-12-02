@@ -22,3 +22,5 @@ categories.json
 dist-review/
 shared-drafts.json
 search-coverage.json
+
+**/workflows.json

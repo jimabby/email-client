@@ -1,3 +1,5 @@
+import { RecoveryBundle } from './RecoveryBundle';
+import { AiActivity } from './AiActivity';
 import { MailControls } from './MailControls';
 import { useEffect, useState } from 'react';
 import { View, Text, TextInput, TouchableOpacity } from 'react-native';
@@ -24,6 +26,8 @@ export function RecoverySettings() {
       {!!account.error && <Text style={{ color: t.danger }}>{account.error}</Text>}
       <TouchableOpacity disabled={account.syncing} onPress={() => api.sync(account.accountId).then(refresh).catch(e => setError(errorMessage(e)))}><Text style={{ color: t.accent }}>{tr('Retry sync')}</Text></TouchableOpacity>
     </View>)}
+    <RecoveryBundle />
+    <AiActivity />
     <MailControls />
     <Text style={{ color: t.text, fontWeight: 'bold' }}>{tr('Device access')}</Text>
     {!admin ? <Text style={{ color: t.textMuted }}>{tr('Use the master token to manage devices.')}</Text> : <>

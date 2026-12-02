@@ -36,3 +36,5 @@ desktop/backend/test
 **/*.unreadable-*
 **/*.tmp
 **/*.log
+
+**/workflows.json

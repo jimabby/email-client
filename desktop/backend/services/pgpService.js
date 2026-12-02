@@ -614,13 +614,10 @@ async function evaluateSignatures(signatures, senderAddress, keys) {
  * stranger could plant their own key for your bank the first time "the bank"
  * wrote. So the receiving server's verdict decides: a DMARC or aligned pass is
  * believed; a failure, or a signature by some other domain, is not. Mail with
- * no authentication results at all (a server that records none) keeps the old
- * trust-on-first-use behaviour rather than never learning anything.
+ * no trusted authentication results requires a manually imported, verified key.
  */
 function autocryptTrusted(authentication) {
-  if (!authentication) return true;
-  if (authentication.status === 'pass') return true;
-  return authentication.status === 'unknown' && authentication.kind === 'none';
+  return authentication?.trusted === true && authentication.status === 'pass';
 }
 
 /** Learn a correspondent's key from an Autocrypt header (trust on first use). */

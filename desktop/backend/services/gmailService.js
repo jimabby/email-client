@@ -322,7 +322,7 @@ function bodyFromMessage(account, msg) {
     messageId: getHeader('Message-ID'),
     references: getHeader('References'),
     threadId: msg.threadId || null,
-    authentication: authResults.summarize(getHeader('Authentication-Results'), getHeader('From')),
+    authentication: authResults.summarizeTrusted(getHeader('Authentication-Results'), getHeader('From'), ['mx.google.com']),
     calendarInvite: calendarText ? calendar.parseInvite(calendarText) : null,
     listUnsubscribe: getHeader('List-Unsubscribe'),
     listUnsubscribePost: getHeader('List-Unsubscribe-Post'),

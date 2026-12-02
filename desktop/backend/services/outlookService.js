@@ -323,9 +323,10 @@ async function fetchEmailBody(account, outlookId) {
     // RFC 822 Message-ID — used by other providers' reply headers. Outlook
     // replies themselves thread via the Graph createReply endpoint instead.
     messageId: msg.internetMessageId || '',
-    authentication: authResults.summarize(
+    authentication: authResults.summarizeTrusted(
       header('authentication-results'),
       msg.from?.emailAddress?.address,
+      account.trustedAuthservIds || [],
     ),
     calendarInvite: calendarText ? calendar.parseInvite(calendarText) : null,
     listUnsubscribe: header('list-unsubscribe'),

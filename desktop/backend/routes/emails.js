@@ -1,5 +1,6 @@
 const express = require('express');
 const router = express.Router();
+router.post('/:accountId/message/:emailId/:action(read|unread|star|move)', require('../services/actionReceiptService').middleware);
 const store = require('../store');
 const { categorizeEmails, overrideFor, senderAddress, senderDomain, VALID_CATEGORIES } = require('../services/categorizationService');
 const { categorizeEmailsWithAI } = require('../services/aiService');
@@ -197,12 +198,12 @@ async function rawSource(account, emailId, folder) {
  * Decrypt and/or verify a message whose body looks OpenPGP-protected.
  * @returns the body to show (with `pgp` status), or null to show it as-is.
  */
-async function openProtected(account, emailId, folder, body, { force = false } = {}) {
+async function openProtected(account, emailId, folder, body, { force = false, learnKeys = true } = {}) {
   if (!force && !pgpService.looksProtected(body)) return null;
   const raw = await rawSource(account, emailId, folder);
   if (!raw) return null;
   // The provider's sender verdict decides whether an Autocrypt key is learned.
-  const opened = await pgpService.open(raw, { from: body?.from, fallbackText: body?.text, authentication: body?.authentication });
+  const opened = await pgpService.open(raw, { from: body?.from, fallbackText: body?.text, authentication: learnKeys ? body?.authentication : null });
   if (!opened) return null;
   rememberOpened(`${account.id}:${emailId}`, opened.attachments || []);
   const { unprotectedText: _stale, ...rest } = body || {};
@@ -889,162 +890,14 @@ router.put('/notification-settings', (req, res) => {
 // something people email to themselves.
 
 router.get('/settings-export', (req, res) => {
-  const accounts = store.getAccounts();
-  const emailOf = Object.fromEntries(accounts.map(a => [a.id, a.email]));
-  // Account ids are per-installation; key everything by address instead so a
-  // backup restores onto a fresh install with the same accounts re-added.
-  const byEmail = (id) => emailOf[id] || null;
-  const signatures = {};
-  for (const [key, value] of Object.entries(store.getSignatures())) {
-    const [id, ...alias] = key.split(':');
-    const email = byEmail(id);
-    if (email) signatures[[email, ...alias].join(':')] = value;
-    else if (!key.includes(':')) signatures[key] = value;
-  }
-  const { enabled, subject, message, startAt, endAt, accountIds, knownContactsOnly, cooldownDays } = store.getVacationSettings();
-  res.setHeader('Content-Disposition', `attachment; filename="hermes-settings-${new Date().toISOString().slice(0, 10)}.json"`);
-  res.json({
-    format: 'hermes-settings',
-    version: 1,
-    exportedAt: new Date().toISOString(),
-    rules: store.getRules().map(r => ({ ...r, accountEmail: r.accountId ? byEmail(r.accountId) : undefined, accountId: undefined })),
-    templates: store.getTemplates(),
-    signatures,
-    aliases: Object.fromEntries(accounts.map(a => [a.email, store.getAliases(a.id)])),
-    vacation: {
-      enabled, subject, message, startAt, endAt, knownContactsOnly, cooldownDays,
-      accountEmails: (accountIds || []).map(byEmail).filter(Boolean),
-    },
-    notifications: store.getNotificationSettings(),
-    screener: (({ enabled, folder, allowed, blocked }) => ({ enabled, folder, allowed, blocked }))(store.getScreenerSettings()),
-    categoryOverrides: store.getCategoryOverrides(),
-    digest: (({ folder, deliverAt, autoDetect, senders, excluded }) => ({ folder, deliverAt, autoDetect, senders, excluded }))(store.getDigestSettings()),
-  });
+  res.setHeader('Content-Disposition', 'attachment; filename="hermes-settings.json"');
+  res.json(require('../services/settingsTransferService').snapshot());
 });
-
-// POST /api/emails/settings-import  Body: the file settings-export produced.
-// Replaces rules and templates; merges signatures and aliases for accounts that
-// exist here; anything addressed to an unknown account is reported, not lost.
 router.post('/settings-import', (req, res) => {
-  const data = req.body || {};
-  if (data.format !== 'hermes-settings') return res.status(400).json({ error: 'Not a Hermes settings file' });
-
-  const accounts = store.getAccounts();
-  const idOf = Object.fromEntries(accounts.map(a => [String(a.email).toLowerCase(), a.id]));
-  const lookup = (email) => idOf[String(email || '').toLowerCase()] || null;
-  const skipped = [];
-
-  if (Array.isArray(data.rules)) {
-    const rules = data.rules.map(r => {
-      const accountId = r.accountEmail ? lookup(r.accountEmail) : undefined;
-      if (r.accountEmail && !accountId) skipped.push(`rule "${r.name}" (no account ${r.accountEmail})`);
-      return { ...r, accountId };
-    }).filter(r => !r.accountEmail || r.accountId);
-    store.saveRules(rulesService.sanitizeRules(rules));
-  }
-
-  if (Array.isArray(data.templates)) {
-    store.saveTemplates(data.templates.slice(0, 100).map(t => ({
-      id: t.id || uuidv4(), name: String(t.name || 'Template').slice(0, 80), subject: String(t.subject || '').slice(0, 300), body: String(t.body || '').slice(0, 50000),
-    })));
-  }
-
-  if (data.signatures && typeof data.signatures === 'object') {
-    const merged = { ...store.getSignatures() };
-    for (const [key, value] of Object.entries(data.signatures).slice(0, 200)) {
-      const [email, ...alias] = key.split(':');
-      const id = email.includes('@') ? lookup(email) : null;
-      if (email.includes('@') && !id) { skipped.push(`signature for ${email}`); continue; }
-      merged[id ? [id, ...alias].join(':') : key] = String(value ?? '').slice(0, 20000);
-    }
-    store.saveSignatures(merged);
-  }
-
-  if (data.aliases && typeof data.aliases === 'object') {
-    for (const [email, list] of Object.entries(data.aliases)) {
-      const id = lookup(email);
-      if (!id) { if (Array.isArray(list) && list.length) skipped.push(`aliases for ${email}`); continue; }
-      const clean = (Array.isArray(list) ? list : []).slice(0, 20)
-        .map(a => ({ email: String(a.email || '').trim().slice(0, 200), name: String(a.name || '').trim().slice(0, 120), isDefault: a.isDefault === true }))
-        .filter(a => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(a.email));
-      store.saveAliases(id, clean);
-    }
-  }
-
-  if (data.vacation && typeof data.vacation === 'object') {
-    const v = data.vacation;
-    store.saveVacationSettings({
-      // Never switch an auto-responder on as a side effect of a restore.
-      enabled: false,
-      subject: String(v.subject || 'Out of office').slice(0, 300),
-      message: String(v.message || '').slice(0, 20000),
-      startAt: v.startAt || null,
-      endAt: v.endAt || null,
-      accountIds: (v.accountEmails || []).map(lookup).filter(Boolean),
-      knownContactsOnly: v.knownContactsOnly === true,
-      cooldownDays: Math.min(Math.max(Number(v.cooldownDays) || 4, 1), 30),
-    });
-  }
-
-  if (data.notifications && typeof data.notifications === 'object') {
-    const n = data.notifications;
-    const time = (value, fallback) => (/^\d{1,2}:\d{2}$/.test(String(value || '')) ? String(value) : fallback);
-    store.saveNotificationSettings({
-      vipOnly: n.vipOnly === true,
-      vips: (Array.isArray(n.vips) ? n.vips : []).map(v => String(v || '').trim().toLowerCase().slice(0, 200)).filter(Boolean).slice(0, 200),
-      timeZone: typeof n.timeZone === 'string' ? n.timeZone.slice(0, 64) : null,
-      quietHours: {
-        enabled: n.quietHours?.enabled === true,
-        start: time(n.quietHours?.start, '22:00'),
-        end: time(n.quietHours?.end, '07:00'),
-        allowVips: n.quietHours?.allowVips !== false,
-      },
-    });
-  }
-
-  if (data.digest && typeof data.digest === 'object') {
-    const clean = (list) => (Array.isArray(list) ? list : []).map(screenerService.normalizeSender).filter(Boolean).slice(0, 5000);
-    const d = data.digest;
-    store.saveDigestSettings({
-      // Never switched on by a restore: it would start moving mail unannounced.
-      folder: typeof d.folder === 'string' && d.folder.trim() ? d.folder.trim().slice(0, 100) : undefined,
-      deliverAt: /^([01]?\d|2[0-3]):[0-5]\d$/.test(String(d.deliverAt || '')) ? String(d.deliverAt) : undefined,
-      autoDetect: typeof d.autoDetect === 'boolean' ? d.autoDetect : undefined,
-      senders: clean(d.senders),
-      excluded: clean(d.excluded),
-    });
-  }
-
-  if (data.categoryOverrides && typeof data.categoryOverrides === 'object') {
-    const clean = (map) => Object.fromEntries(Object.entries(map && typeof map === 'object' ? map : {})
-      .filter(([key, value]) => VALID_CATEGORIES.has(value) && /^[^\s@]*@?[a-z0-9.-]+\.[a-z0-9-]+$/i.test(key))
-      .slice(0, 2000)
-      .map(([key, value]) => [key.toLowerCase(), value]));
-    const current = store.getCategoryOverrides();
-    store.saveCategoryOverrides({
-      senders: { ...current.senders, ...clean(data.categoryOverrides.senders) },
-      domains: { ...current.domains, ...clean(data.categoryOverrides.domains) },
-    });
-  }
-
-  if (data.screener && typeof data.screener === 'object') {
-    const clean = (list) => (Array.isArray(list) ? list : []).map(screenerService.normalizeSender).filter(Boolean).slice(0, 5000);
-    store.saveScreenerSettings({
-      // Like the auto-responder, never switched on as a side effect of a
-      // restore — it would start moving mail out of the inbox unannounced.
-      folder: typeof data.screener.folder === 'string' && data.screener.folder.trim() ? data.screener.folder.trim().slice(0, 100) : undefined,
-      allowed: clean(data.screener.allowed),
-      blocked: clean(data.screener.blocked),
-    });
-  }
-
-  res.json({ success: true, skipped });
+  try { res.json(require('../services/settingsTransferService').restore(req.body || {})); }
+  catch (e) { res.status(400).json({ error: e.message }); }
 });
 
-// ─── Mailbox export ─────────────────────────────────────────────────────────
-
-// GET /api/emails/export?accountId=...&folder=INBOX&limit=5000
-// Streams the folder as mbox, the format every other mail client imports.
 router.get('/export', (req, res) => streamExport(req, res, {
   accountId: req.query.accountId,
   folder: req.query.folder,
@@ -1259,7 +1112,7 @@ router.get('/:accountId/message/:emailId', async (req, res) => {
 
     // Mark as read (best-effort)
     try {
-      if (service.markAsRead && req.query.markRead !== 'false') {
+      if (service.markAsRead && req.query.markRead !== 'false' && !(req.auth?.deviceId && req.auth.scope === 'read') && req.method !== 'HEAD') {
         if (account.type === 'imap') {
           await service.markAsRead(account, target.uid, target.folder);
         } else {
@@ -1276,10 +1129,10 @@ router.get('/:accountId/message/:emailId', async (req, res) => {
     // After caching and indexing, which keep the provider's copy: decrypted
     // text is shown, never stored.
     let protectedBody = null;
-    try { protectedBody = await openProtected(account, emailId, folder, clientBody); }
+    try { protectedBody = await openProtected(account, emailId, folder, clientBody, { learnKeys: !(req.auth?.deviceId && req.auth.scope === 'read') && req.method !== 'HEAD' }); }
     catch (err) { console.warn('[pgp] Could not open message:', err.message); }
     const response = protectedBody || clientBody;
-    if (!protectedBody) {
+    if (!protectedBody && !(req.auth?.deviceId && req.auth.scope === 'read') && req.method !== 'HEAD') {
       const keyEvent = await autocryptEvent(body);
       if (keyEvent) response.keyEvent = keyEvent;
     }
@@ -1355,7 +1208,7 @@ router.get('/:accountId/thread/:threadId', async (req, res) => {
       const body = publicBody(item.body);
       let opened = null;
       if (item?.summary?.id) {
-        try { opened = await openProtected(account, item.summary.id, item.summary.folder || req.query.folder || 'INBOX', body); }
+        try { opened = await openProtected(account, item.summary.id, item.summary.folder || req.query.folder || 'INBOX', body, { learnKeys: !(req.auth?.deviceId && req.auth.scope === 'read') && req.method !== 'HEAD' }); }
         catch (err) { console.warn('[pgp] Could not open thread message:', err.message); }
       }
       out.push({ ...item, body: opened || body });
@@ -1577,7 +1430,7 @@ router.post('/:accountId/drafts', async (req, res) => {
 
   const {
     to, cc, bcc, subject, text, html, attachments, replaceRef, draftId,
-    inReplyTo, references, sendAs, replyToEmailId, replyToFolder, pgp: pgpRequest,
+    inReplyTo, references, sendAs, replyToEmailId, replyToFolder, sensitive, pgp: pgpRequest,
   } = req.body;
   try {
     const providerService = getService(account.type);
@@ -1602,7 +1455,7 @@ router.post('/:accountId/drafts', async (req, res) => {
 
     const ref = await require('../services/sharedDraftService').save(account, {
       to, cc, bcc, subject, text, html, attachments, inReplyTo, references, sendAs, replyToEmailId, replyToFolder, replaceRef, draftId,
-      ...(pgpRequest?.encrypt === true ? { pgp: { encrypt: true } } : {}),
+      pgp: { encrypt: pgpRequest?.encrypt === true, sign: pgpRequest?.sign === true }, sensitive: sensitive === true || pgpRequest?.encrypt === true,
     }, service);
     res.json({ success: true, ref });
   } catch (err) {

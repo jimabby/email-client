@@ -103,6 +103,7 @@ function retryQueuedSend(jobId, { acknowledgeUncertain = false } = {}) {
   if (job.status === 'sending' || processingIds.has(jobId)) throw new Error('Message is already being sent');
   if (!job.email) throw new Error('This message can no longer be retried');
   return store.updateSendQueueItem(jobId, {
+    ...(job.delivery?.rejected?.length ? { email: { ...job.email, smtpRecipients: job.delivery.rejected } } : {}),
     status: 'pending',
     nextAttemptAt: new Date().toISOString(),
     error: null,
@@ -165,25 +166,32 @@ async function sendOne(item) {
       const account = store.getAccount(item.accountId);
       if (!account) throw new Error('Account no longer exists');
       const service = getService(account.type);
+      let receipt;
       if (fresh.email?.prebuilt) {
         // Built and encrypted on the client; delivered byte for byte.
         if (!service.sendRaw) throw new Error(`Prebuilt messages are not supported for ${account.type} accounts`);
         const message = require('./pgpService').readPrebuilt(Buffer.from(fresh.email.prebuilt, 'base64'));
-        await service.sendRaw(account, message, fresh.email);
+        receipt = await service.sendRaw(account, message, fresh.email);
       } else if (fresh.email?.pgp && (fresh.email.pgp.encrypt || fresh.email.pgp.sign)) {
         // Built here, at send time, from the keys as they are now. Any failure
         // fails the send: an encrypted message is never sent in the clear.
         const message = await require('./pgpService').protect(account, fresh.email, fresh.email.pgp);
         if (!service.sendRaw) throw new Error(`Encrypted sending is not supported for ${account.type} accounts`);
-        await service.sendRaw(account, message, fresh.email);
+        receipt = await service.sendRaw(account, message, fresh.email);
       } else {
-        await service.sendEmail(account, fresh.email);
+        receipt = await service.sendEmail(account, fresh.email);
       }
       providerAccepted = true;
       store.updateSendQueueItem(item.id, {
-        status: 'sent',
-        sentAt: new Date().toISOString(),
+        status: receipt?.rejected?.length ? 'partial' : 'sent',
+        delivery: { accepted: [...new Set([...(fresh.delivery?.accepted || []), ...(receipt?.accepted || []).map(v => typeof v === 'string' ? v : v.address)])],
+          rejected: (receipt?.rejected || []).map(v => typeof v === 'string' ? v : v.address) },
+        error: receipt?.rejected?.length ? 'Some recipients were rejected. Retry sends only to the rejected recipients.' : null,
+        sentAt: fresh.sentAt || new Date().toISOString(),
       });
+      if (receipt?.rejected?.length) {
+        try { require('./notificationService').notifySendFailed({ subject: item.subject, error: 'Some recipients were rejected. Review partial delivery in Outbox.' }); } catch { /* best effort */ }
+      }
     } catch (err) {
       const message = err?.code === 'PGP_LOCKED'
         ? `${err.message} Then retry this message from the Outbox.`

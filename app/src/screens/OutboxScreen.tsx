@@ -1,3 +1,4 @@
+import { MailboxActivity } from '../components/MailboxActivity';
 import { localSends, removeLocalSend, flushLocalSends, type LocalSend } from '../offline';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -14,6 +15,7 @@ import { useTr, tr as translate } from '../i18n';
 // is retried rather than lost. This screen is where a stuck one surfaces.
 
 const STATUS_LABEL: Record<OutboxStatus, string> = {
+  partial: 'Partially delivered',
   uncertain: 'Delivery uncertain',
   pending: 'Queued',
   sending: 'Sending',
@@ -25,6 +27,7 @@ const STATUS_LABEL: Record<OutboxStatus, string> = {
 
 function statusColor(t: Palette): Record<OutboxStatus, string> {
   return {
+    partial: t.danger,
     uncertain: t.danger,
     pending: t.accent,
     sending: t.accent,
@@ -105,7 +108,7 @@ export default function OutboxScreen() {
           tintColor={t.accent}
         />
       }
-      ListHeaderComponent={<View>
+      ListHeaderComponent={<View><MailboxActivity />
         {local.map(item => <View key={item.id} style={{ padding: 16 }}>
           <Text style={{ color: t.text }}>{item.payload.subject || tr('(no subject)')}</Text>
           <Text style={{ color: t.textMuted }}>{tr('Saved on this phone - not yet accepted by server')}{item.rejected ? ': ' + item.error : ''}</Text>
@@ -139,14 +142,15 @@ export default function OutboxScreen() {
               {tr('Attempt {count} failed — will try again automatically', { count: item.attempts ?? 0 })}
             </Text>
           )}
-          {(item.status === 'failed' || item.status === 'uncertain') && !!item.error && (
+          {item.delivery && <Text style={{ color: t.text }}>Accepted: {item.delivery.accepted.join(', ') || 'None'}; Rejected: {item.delivery.rejected.join(', ') || 'None'}</Text>}
+          {(item.status === 'failed' || item.status === 'partial' || item.status === 'uncertain') && !!item.error && (
             <Text style={styles.errorText}>{item.error}</Text>
           )}
 
           {!!item.history?.length && <View><Text style={styles.detail}>{tr('Delivery history')}</Text>{item.history.map((event, index) => <Text key={index} style={styles.detail}>{new Date(event.at).toLocaleString()} - {event.status} {event.detail}</Text>)}</View>}
           <View style={styles.actions}>
             {['pending', 'retrying', 'failed', 'cancelled'].includes(item.status) && <TouchableOpacity onPress={() => { editingId.current = item.id; setEditing(item); setEditTo(item.to); setEditSubject(item.subject); setEditAt(''); setEditText(undefined); setBodyEdited(false); api.outboxDetail(item.id).then(d => { if (editingId.current === item.id) setEditText(d.email?.text || '') }).catch(e => Alert.alert(tr('Error'), errorMessage(e))); }}><Text style={styles.action}>{tr('Edit / reschedule')}</Text></TouchableOpacity>}
-            {(item.status === 'failed' || item.status === 'uncertain') && (
+            {(item.status === 'failed' || item.status === 'partial' || item.status === 'uncertain') && (
               <TouchableOpacity onPress={() => act(item, 'retry')}>
                 <Text style={styles.action}>{tr('Retry now')}</Text>
               </TouchableOpacity>

@@ -43,14 +43,14 @@ export const darkPalette: Palette = {
   border: '#40404a',      // --line
   text: '#f2f2f7',        // --ink
   textMuted: '#9fa0ac',   // --ink-2
-  textFaint: '#6f707d',   // --ink-3
+  textFaint: '#a0a3b2',   // --ink-3
   accent: '#fbbf24',      // --accent
   accentText: '#201500',  // ink on accent
   accentSoft: 'rgba(251, 191, 36, 0.16)',
   danger: '#ff635c',      // --danger
   dangerSoft: 'rgba(255, 99, 92, 0.14)',
   success: '#30c75f',     // --success
-  info: '#0a84ff',        // --info
+  info: '#70b7ff',        // --info
   ai: '#a78bfa',          // --ai
   unread: '#fbbf24',
   wash: 'rgba(255, 255, 255, 0.06)',
@@ -66,9 +66,9 @@ export const lightPalette: Palette = {
   border: '#ced0d9',      // --line
   text: '#17171b',        // --ink
   textMuted: '#5e5f69',   // --ink-2
-  textFaint: '#8e909c',   // --ink-3
-  accent: '#f59e0b',      // --accent
-  accentText: '#201500',
+  textFaint: '#686b79',   // --ink-3
+  accent: '#a64b08',      // --accent
+  accentText: '#ffffff',
   accentSoft: 'rgba(245, 158, 11, 0.16)',
   danger: '#d72d28',      // --danger
   dangerSoft: 'rgba(215, 45, 40, 0.12)',

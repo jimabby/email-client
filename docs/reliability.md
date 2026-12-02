@@ -1,5 +1,8 @@
 # Reliability and recovery changes
 
+See the [December update](update-2026-12-03.md) for the current dependency audit,
+offline actions, pairing, recovery bundles, and protection fixes.
+
 ## Sending and drafts
 
 New clients attach a stable request ID to each send. The backend durably writes
@@ -29,13 +32,12 @@ Mobile drafts autosave locally, including attachments, and appear under
 **Settings > Local drafts**. Files use AES-GCM with a SecureStore key. Updates
 publish a new encrypted version before cleaning up old versions. Drafts are
 filtered by backend URL. Explicit Save also saves to the provider's Drafts
-folder. Mobile sends require a backend connection; failed submissions preserve
-the draft for retry. Picked files are limited to 15 MB each and 25 MB combined
+folder. Mobile sends can wait in the encrypted local outbox until the backend is reachable. Picked files are limited to 15 MB each and 25 MB combined
 base64 content. Mobile plaintext is escaped before being rendered as HTML.
 
 Outbox entries can be edited and rescheduled while pending, retrying, failed,
 or cancelled. Editing the body uses plain text; leaving it untouched preserves
-existing HTML. Attachments remain attached. Sending, sent, and uncertain entries
+existing HTML. Attachments remain attached. Sending, sent, partially delivered, and uncertain entries
 cannot be edited. Undo cancels a job and keeps it in Outbox for recovery.
 
 ## Synchronization, rules, and access

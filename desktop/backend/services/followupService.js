@@ -96,7 +96,7 @@ function processFollowups(now = Date.now(), { notify = defaultNotify } = {}) {
     if (followup.jobId) {
       const job = store.getSendQueueItem(followup.jobId);
       if (job && job.status === 'cancelled') { store.removeFollowup(followup.id); continue; }
-      if (job && job.status !== 'sent') continue;
+      if (job && job.status !== 'sent' && !(job.sentAt && job.delivery?.accepted?.length)) continue;
       if (!followup.deliveryStarted && job?.sentAt) {
         const days = followup.days || Math.max(1 / 24, (Date.parse(followup.dueAt) - Date.parse(followup.sentAt)) / 86400000);
         Object.assign(followup, store.updateFollowup(followup.id, { deliveryStarted: true, sentAt: job.sentAt, dueAt: new Date(Date.parse(job.sentAt) + days * 86400000).toISOString() }));

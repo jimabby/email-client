@@ -29,7 +29,7 @@
   /* Ink */
   --ink:          23  23  27;
   --ink-2:        94  95 105;
-  --ink-3:       142 144 156;
+  --ink-3:       105 108 121;
 
   /* Accents */
   --accent:      245 158  11;
@@ -41,7 +41,7 @@
 
   /* Glass — the blur backdrop and its rim light. */
   --glass:       255 255 255;
-  --glass-alpha: 0.68;
+  --glass-alpha: 0.94;
   --rim:         255 255 255;
   --rim-alpha:   0.75;
   --shadow:       16  18  32;
@@ -51,7 +51,7 @@
   --wash-1:      254 215 138;
   --wash-2:      186 214 255;
   --wash-3:      226 200 255;
-  --wash-alpha:  0.45;
+  --wash-alpha:  0.12;
 
   --sidebar-width: 14rem;
 
@@ -69,7 +69,7 @@
 
   --ink:         242 242 247;
   --ink-2:       159 160 172;
-  --ink-3:       111 112 125;
+  --ink-3:       157 160 176;
 
   --accent:      251 191  36;
   --accent-ink:  251 191  36;
@@ -79,7 +79,7 @@
   --ai:          167 139 250;
 
   --glass:        32  32  39;
-  --glass-alpha:  0.62;
+  --glass-alpha:  0.94;
   --rim:         255 255 255;
   --rim-alpha:   0.10;
   --shadow:        0   0   0;
@@ -87,7 +87,7 @@
   --wash-1:      146  92   8;
   --wash-2:       26  62 122;
   --wash-3:       72  40 122;
-  --wash-alpha:  0.30;
+  --wash-alpha:  0.10;
 
   color-scheme: dark;
 }
@@ -372,3 +372,34 @@ body {
   .animate-rise, .animate-pop, .animate-fade,
   .notification-slide-in, .skeleton::after { animation: none; }
 }
+
+/* Readable settings and delivery controls, including compact windows. */
+.settings-card, .activity-panel { padding: 1.25rem; border: 1px solid rgb(var(--line) / .75); border-radius: 1rem; background: rgb(var(--surface)); }
+.settings-card h3, .settings-content h3 { font-size: 1rem; letter-spacing: -.015em; }
+.settings-content { line-height: 1.55; }
+.settings-content .field { min-height: 42px; padding: .6rem .75rem; font-size: 14px; }
+.settings-nav { overflow-y: auto; background: rgb(var(--surface-2) / .8); }
+.settings-nav button { min-height: 44px; }
+.settings-nav button[aria-current=page] { background: rgb(var(--accent) / .13); color: rgb(var(--accent-ink)); box-shadow: inset 3px 0 rgb(var(--accent)); }
+.settings-nav .text-xs { font-size: 13px; }
+.settings-nav .opacity-60 { opacity: 1; color: rgb(var(--ink-3)); }
+button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px solid rgb(var(--info)); outline-offset: 3px; }
+button:disabled { cursor: not-allowed; }
+@media (max-width: 650px) {
+  .settings-body { flex-direction: column; }
+  .settings-nav { width: 100%; max-height: 150px; display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); border-bottom: 1px solid rgb(var(--line)); }
+  .settings-nav > div { grid-column: 1 / -1; }
+  .settings-content { padding: 1rem; }
+  .settings-card, .activity-panel { padding: 1rem; }
+}
+
+.btn-primary { border-radius: .75rem; background: rgb(var(--accent)); color: #251600; font-weight: 600; transition: filter .15s; }
+.btn-primary:hover:not(:disabled) { filter: brightness(1.06); }
+.btn-primary:disabled { opacity: .45; }
+.settings-select { display: none; }
+@media (max-width: 650px) {
+  .settings-nav { display: none; }
+  .settings-select { display: block; flex-shrink: 0; margin: .75rem 1rem; width: calc(100% - 2rem); min-height: 44px; padding: .5rem; }
+}
+
+.ProseMirror { white-space: pre-wrap; overflow-wrap: anywhere; }

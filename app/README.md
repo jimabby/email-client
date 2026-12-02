@@ -182,6 +182,20 @@ protected block is marked as partly encrypted, and that text is shown apart.
 
 ## Stack
 
-Expo SDK 51, React Native 0.74, React Navigation, Zustand, axios,
+Expo SDK 57, React Native 0.86, React Navigation, Zustand, axios,
 react-native-render-html, react-native-gesture-handler (swipe actions), and
 expo-notifications (push).
+
+
+### Recovery and offline mailbox actions
+
+Settings includes device pairing, AI activity, and an encrypted recovery bundle.
+A one-use pairing code from the server expires after five minutes. Phone keys
+are encrypted locally in recovery files and are never uploaded to the backend.
+Including server settings and keys requires a full-access token; local drafts
+and phone keys can be backed up with mail-only access.
+
+Read/unread, star, and move/archive actions wait ten seconds before syncing,
+leaving an Undo action in Outbox. Offline actions use encrypted storage, retain
+a stable receipt ID on retries, and surface conflicts for review. Foreground
+sync runs while the app is open; background processing follows the OS schedule.

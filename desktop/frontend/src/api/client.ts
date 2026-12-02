@@ -1,3 +1,5 @@
+import { projectMailboxActions } from '../../../../shared/mailboxQueue'
+import { mailboxActions, queueBulk } from '../lib/mailboxActions'
 import axios from 'axios'
 import type {
   Account, EmailSummary, EmailBody, Folder, SnoozeItem, ServerDraftRef,
@@ -11,7 +13,7 @@ import type {
 // HTML. Reading it from the document keeps the token out of the JS bundle, and
 // means enabling authentication doesn't break the desktop UI.
 declare global {
-  interface Window { __HERMES_TOKEN__?: string }
+  interface Window { __HERMES_TOKEN__?: string; __HERMES_STORAGE_SCOPE__?: string }
 }
 
 // The bootstrap only fires for a caller on the server's own machine, which is
@@ -55,14 +57,14 @@ export function setUnauthorizedHandler(handler: UnauthorizedHandler | null) {
 /** Verify a candidate token before storing it. */
 export async function verifyToken(token: string): Promise<boolean> {
   const res = await fetch('/api/auth-check', {
-    headers: { Authorization: `Bearer ${token}` },
+    headers: { Authorization: `Bearer ${token}`, 'X-Hermes-Connection': window.__HERMES_STORAGE_SCOPE__ || 'local' },
   })
   return res.ok
 }
 
 export function authHeaders(): Record<string, string> {
   const token = apiToken()
-  return token ? { Authorization: `Bearer ${token}` } : {}
+  return { ...(token ? { Authorization: `Bearer ${token}` } : {}), 'X-Hermes-Connection': window.__HERMES_STORAGE_SCOPE__ || 'local' }
 }
 
 /** EventSource cannot set headers, so SSE URLs carry the token as a parameter. */
@@ -70,7 +72,7 @@ export function withToken(url: string): string {
   const token = apiToken()
   if (!token) return url
   const separator = url.includes('?') ? '&' : '?'
-  return `${url}${separator}access_token=${encodeURIComponent(token)}`
+  return `${url}${separator}access_token=${encodeURIComponent(token)}&connection=${encodeURIComponent(window.__HERMES_STORAGE_SCOPE__ || 'local')}`
 }
 
 // Without a timeout a provider that never answers left a spinner up forever.
@@ -84,6 +86,7 @@ const api = axios.create({
 const SLOW = { timeout: 180_000 }
 
 api.interceptors.request.use(config => {
+  config.headers['X-Hermes-Connection'] = window.__HERMES_STORAGE_SCOPE__ || 'local'
   const token = apiToken()
   if (token) config.headers.Authorization = `Bearer ${token}`
   return config
@@ -146,7 +149,7 @@ export const emailsApi = {
   list: (accountId: string, folder = 'INBOX', limit = 50, pageToken?: string | null) =>
     api.get<{ emails: EmailSummary[]; nextToken: string | null; offline?: boolean; cachedAt?: string }>(`/emails/${accountId}`, {
       params: { folder, limit, ...(pageToken ? { pageToken } : {}) }
-    }).then(r => r.data),
+    }).then(async r => ({ ...r.data, emails: projectMailboxActions(r.data.emails, await mailboxActions.list()) })),
 
   /** Real per-folder unread totals from the provider. */
   unreadCounts: (folders: string[] = ['INBOX']) =>
@@ -224,7 +227,7 @@ export const emailsApi = {
           ? { pageTokens: JSON.stringify(pageTokens) }
           : {}),
       },
-    }).then(r => r.data),
+    }).then(async r => ({ ...r.data, emails: projectMailboxActions(r.data.emails, await mailboxActions.list()) })),
 
   /** Autocomplete over people the user actually corresponds with. */
   contacts: (q: string, opts: { limit?: number; accountId?: string | null } = {}) =>
@@ -387,14 +390,10 @@ export const emailsApi = {
     }).then(r => r.data),
 
   markRead: (accountId: string, emailId: string, folder?: string) =>
-    api.post(`/emails/${accountId}/message/${encodeURIComponent(emailId)}/read`, {}, {
-      params: folder ? { folder } : {}
-    }).then(r => r.data),
+    mailboxActions.enqueue({ accountId, emailId, kind: 'read', folder: folder || 'INBOX' }),
 
   markUnread: (accountId: string, emailId: string, folder?: string) =>
-    api.post(`/emails/${accountId}/message/${encodeURIComponent(emailId)}/unread`, {}, {
-      params: folder ? { folder } : {}
-    }).then(r => r.data),
+    mailboxActions.enqueue({ accountId, emailId, kind: 'unread', folder: folder || 'INBOX' }),
 
   getThread: (accountId: string, threadId: string, folder?: string) =>
     api.get<{ summary: EmailSummary; body: EmailBody }[]>(`/emails/${accountId}/thread/${encodeURIComponent(threadId)}`, {
@@ -417,16 +416,10 @@ export const emailsApi = {
     api.post(`/emails/${accountId}/message/${encodeURIComponent(emailId)}/block`, { sender }, { params: folder ? { folder } : {} }).then(r => r.data),
 
   star: (accountId: string, emailId: string, starred: boolean, folder?: string) =>
-    api.post(`/emails/${accountId}/message/${encodeURIComponent(emailId)}/star`, { starred }, {
-      params: folder ? { folder } : {}
-    }).then(r => r.data),
+    mailboxActions.enqueue({ accountId, emailId, kind: 'star', folder: folder || 'INBOX', value: starred }),
 
   move: (accountId: string, emailId: string, targetFolder: string, sourceFolder?: string) =>
-    api.post<{ success: boolean; undoId: string | null; fromFolder: string }>(
-      `/emails/${accountId}/message/${encodeURIComponent(emailId)}/move`, { folder: targetFolder }, {
-        params: sourceFolder ? { folder: sourceFolder } : {}
-      },
-    ).then(r => r.data),
+    mailboxActions.enqueue({ accountId, emailId, kind: 'move', folder: sourceFolder || 'INBOX', value: targetFolder }),
 
   bulkDelete: (accountId: string, emailIds: string[], folder?: string) =>
     api.post<{ succeeded: number; failed: number; errors: string[] }>(`/emails/${accountId}/bulk/delete`, { emailIds }, {
@@ -435,22 +428,13 @@ export const emailsApi = {
     }).then(r => r.data),
 
   bulkMarkRead: (accountId: string, emailIds: string[], folder?: string) =>
-    api.post<{ succeeded: number; failed: number; errors: string[] }>(`/emails/${accountId}/bulk/read`, { emailIds }, {
-      ...SLOW,
-      params: folder ? { folder } : {}
-    }).then(r => r.data),
+    queueBulk(accountId, emailIds, 'read', folder || 'INBOX'),
 
   bulkMarkUnread: (accountId: string, emailIds: string[], folder?: string) =>
-    api.post<{ succeeded: number; failed: number; errors: string[] }>(`/emails/${accountId}/bulk/unread`, { emailIds }, {
-      ...SLOW,
-      params: folder ? { folder } : {}
-    }).then(r => r.data),
+    queueBulk(accountId, emailIds, 'unread', folder || 'INBOX'),
 
   bulkMove: (accountId: string, emailIds: string[], targetFolder: string, sourceFolder?: string) =>
-    api.post<{ succeeded: number; failed: number; errors: string[] }>(`/emails/${accountId}/bulk/move`, { emailIds, folder: targetFolder }, {
-      ...SLOW,
-      params: sourceFolder ? { folder: sourceFolder } : {}
-    }).then(r => r.data),
+    queueBulk(accountId, emailIds, 'move', sourceFolder || 'INBOX', targetFolder),
 
   categorize: (emails: { id: string; from: string; subject: string; snippet?: string }[]) =>
     api.post<{ categories: Record<string, string> }>('/emails/categorize', { emails }, SLOW).then(r => r.data),
@@ -490,7 +474,7 @@ export const emailsApi = {
   sharedDrafts: () => api.get<(import('../types/email').Draft & { html?: string })[]>('/emails/shared-drafts').then(r => r.data),
   saveServerDraft: (accountId: string, data: {
     /** Store the provider copy encrypted to your own key. */
-    pgp?: { encrypt: boolean }
+    sensitive?: boolean; pgp?: { encrypt: boolean; sign?: boolean }
     to?: string
     cc?: string
     bcc?: string
@@ -737,3 +721,15 @@ export const pgpApi = {
     api.post<{ unlocked: { email: string; unlockedUntil: string }[] }>('/pgp/unlock', { passphrase, email, hours }).then(r => r.data),
   lock: (email?: string) => api.post('/pgp/lock', { email }).then(r => r.data),
 }
+
+export const workflowApi = {
+  recoverySnapshot: () => api.get('/recovery/snapshot').then(r => r.data),
+  recoveryPreview: (data: unknown) => api.post('/recovery/preview', data).then(r => r.data),
+  recoveryRestore: (data: unknown, confirmation: string) => api.post('/recovery/restore', { data, confirmation }).then(r => r.data),
+  connection: () => api.get('/connection').then(r => r.data),
+  connect: (value: { url: string; code: string; token: string }) => api.put('/connection', value),
+  disconnect: () => api.delete('/connection'),
+  pair: (name: string, scope: string) => api.post<{ code: string; expiresAt: string }>('/auth/devices/pair', { name, scope }).then(r => r.data),
+  aiActivity: () => api.get<any[]>('/ai/activity').then(r => r.data),
+  clearAiActivity: () => api.delete('/ai/activity'),
+};

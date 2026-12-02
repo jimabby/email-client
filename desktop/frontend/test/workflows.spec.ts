@@ -200,7 +200,7 @@ test('checking messages swaps in the bulk toolbar, and archive acts on them', as
   let moved: any = null
   await page.route('**/api/emails/one/bulk/move**', route => { moved = route.request().postDataJSON(); return route.fulfill({ json: { succeeded: 2, failed: 0, errors: [] } }) })
   await page.getByTitle('Archive', { exact: true }).click()
-  await expect.poll(() => moved?.emailIds?.sort()).toEqual(['one::INBOX::7', 'one::INBOX::8'])
+  await expect.poll(() => page.evaluate(async () => (await (await import('/src/lib/mailboxActions.ts')).mailboxActions.list()).map(i => i.emailId).sort())).toEqual(['one::INBOX::7', 'one::INBOX::8'])
 })
 
 // ─── Review of 29 November 2026 ─────────────────────────────────────────────
@@ -326,4 +326,67 @@ test('a search can be run and saved from the search header', async ({ page }) =>
   await page.getByRole('button', { name: 'Save this search' }).click()
   await expect(page.getByRole('button', { name: 'Save this search' })).toHaveText('Saved')
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('hermes-saved-searches') || '[]').map((s: any) => s.query))).toEqual(['from:friend'])
+})
+
+// Regression coverage for protection intent and the new recovery workflows.
+test('encrypted draft survives reopen and missing keys never downgrade it', async ({ page }) => {
+  await setup(page)
+  await page.route('**/api/pgp/readiness', route => route.fulfill({ json: { canSign: true, canEncrypt: true, missing: [] } }))
+  await compose(page)
+  await page.getByRole('switch', { name: 'Encrypt', exact: true }).click()
+  await expect.poll(() => page.evaluate(async () => (await import('/src/store/emailStore.ts')).useEmailStore.getState().drafts[0]?.pgp?.encrypt)).toBe(true)
+  await page.evaluate(async () => { const s = (await import('/src/store/emailStore.ts')).useEmailStore.getState(); const d = s.drafts[0]; s.closeCompose(); s.openCompose({ ...d, draftId: d.id }); })
+  await page.route('**/api/pgp/readiness', route => route.fulfill({ json: { canSign: false, canEncrypt: false, missing: ['recipient@example.com'] } }))
+  await page.getByPlaceholder('recipient@example.com').fill('different@example.com')
+  await expect(page.getByText(/Protection needs attention/)).toBeVisible()
+  await expect(page.getByRole('switch', { name: 'Encrypt', exact: true })).toHaveAttribute('aria-checked', 'true')
+  let sent = 0; await page.route('**/api/emails/one/send', route => { sent++; return route.fulfill({ json: { queued: true } }) })
+  await page.getByLabel('Send email', { exact: true }).click()
+  expect(sent).toBe(0)
+  await expect(page.getByPlaceholder('Email subject')).toBeVisible()
+})
+
+test('automatic completion never receives plaintext quoted from encrypted mail', async ({ page }) => {
+  await setup(page); await aiReady(page, { automaticAccounts: ['one'] })
+  await page.route('**/api/pgp/readiness', route => route.fulfill({ json: { canSign: true, canEncrypt: true, missing: [] } }))
+  let requests = 0; await page.route('**/api/ai/suggest', route => { requests++; return route.fulfill({ body: 'data: {"done":true}\n\n', contentType: 'text/event-stream' }) })
+  await openMessage(page, { text: 'CONFIDENTIAL-REGRESSION-MARKER', pgp: { encrypted: true, decrypted: true, signed: true, status: 'verified' } })
+  await page.getByRole('button', { name: 'Reply', exact: true }).first().click()
+  await page.locator('[contenteditable=true]').first().pressSequentially('I will follow up with the confidential details tomorrow.')
+  await page.waitForTimeout(1800)
+  expect(requests).toBe(0)
+})
+
+test('removing an account purges its private search results', async ({ page }) => {
+  await setup(page)
+  const count = await page.evaluate(async () => {
+    const index = await import('/src/lib/privateIndex.ts'); const store = (await import('/src/store/emailStore.ts')).useEmailStore
+    await index.rememberDecrypted({ accountId: 'one', id: 'one::INBOX::4', folder: 'INBOX', date: new Date().toISOString() }, { subject: 'Private marker', text: 'UNIQUE-PURGE-MARKER' } as any)
+    store.getState().removeAccount('one')
+    return index.searchIndexed('UNIQUE-PURGE-MARKER').length
+  })
+  expect(count).toBe(0)
+})
+
+test('mailbox action undo removes a durable pending action before networking', async ({ page }) => {
+  await setup(page)
+  await page.evaluate(async () => { const q = (await import('/src/lib/mailboxActions.ts')).mailboxActions; await q.enqueue({ accountId: 'one', emailId: 'one::INBOX::7', folder: 'INBOX', kind: 'move', value: 'Archive' }); (await import('/src/store/emailStore.ts')).useEmailStore.getState().setShowOutboxModal(true) })
+  await expect(page.getByRole('heading', { name: 'Mailbox activity' })).toBeVisible()
+  await page.getByRole('button', { name: 'Undo', exact: true }).click()
+  await expect.poll(() => page.evaluate(async () => (await (await import('/src/lib/mailboxActions.ts')).mailboxActions.list()).length)).toBe(0)
+})
+
+test('settings recovery is readable at desktop and narrow widths', async ({ page }) => {
+  await setup(page)
+  await page.evaluate(async () => (await import('/src/store/emailStore.ts')).useEmailStore.getState().setShowAccountModal(true))
+  await page.getByRole('button', { name: 'Connection & Recovery' }).click()
+  await expect(page.getByRole('heading', { name: 'Encrypted recovery bundle' })).toBeVisible()
+  await page.screenshot({ animations: 'disabled', path: 'test-results/settings-recovery-light.png', fullPage: true })
+  await page.evaluate(() => { document.documentElement.dataset.theme = 'dark' })
+  await page.screenshot({ animations: 'disabled', path: 'test-results/settings-recovery-dark.png', fullPage: true })
+  await page.setViewportSize({ width: 600, height: 850 })
+  await expect(page.getByLabel('Recovery passphrase')).toBeVisible()
+  const overflow = await page.locator('.settings-content').evaluate(el => el.scrollWidth > el.clientWidth + 2)
+  expect(overflow).toBe(false)
+  await page.screenshot({ animations: 'disabled', path: 'test-results/settings-recovery-narrow.png', fullPage: true })
 })

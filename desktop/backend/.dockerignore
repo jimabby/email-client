@@ -25,3 +25,5 @@ npm-debug.log*
 **/state.json
 **/shared-drafts.json
 **/search-coverage.json
+
+**/workflows.json
